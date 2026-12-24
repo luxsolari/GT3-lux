@@ -1,5 +1,14 @@
 # Journal
 
+## 2026-12-24 — Synchronize the engine fork with current upstream
+
+- Synced `GT3-lux/master` and local master to upstream `2a80d9a`. Merged that head into `gt4r-expanded-event-rules` as `428b29c`; preserved the previous branch at `backup/gt4r-expanded-event-rules-before-refresh-20261224` (`d493bd6`).
+- Imports include the voice-mixer straight-pass implementation/typed work area, per-player rumble strength, batched guard-band clipping, Windows GLES probe handling and Android/Quest compute-sampling setup. The custom source delta against upstream remains the optional GT4 event fields and parser/formatter.
+- Verified that the merged engine contains both GT4 upstream's selected engine commit `6607931` and the prior custom branch. This refresh intentionally takes current GT3 master as requested, including its rendering fixes beyond GT4's pin.
+- Built the standalone `gt3r_tests` target in `%LOCALAPPDATA%/Temp/opencode/gt3-lux-upstream-build`, reusing dependency source checkouts but a separate build directory. Targeted mixer, clipping, rumble, mouse-setting and mod-event checks: **19 passed, 12 GT3-disc tests skipped, 0 failures**. Logs: `engine-refresh-configure.log`, `engine-refresh-build.log`, `engine-refresh-targeted-tests.log`.
+- Parent GT4 also rebuilt with this engine: 28 targeted Spec II checks passed; 550 no-disc tests ran with the same 11 baseline input failures. Its isolated 32-car capture/install check matched the next 120 steps exactly.
+- Open: GT3-disc integration and standalone GT3 application playtesting were not run. Parent GT4 journal records publication and recursive-checkout verification. Files: upstream's 17 changed paths, particularly `src/audio/voice_mixer.*`, `src/render/{gpu_model,view3d}.*`, `src/input/input_manager.*`, and their tests. No new PS2-native build target is introduced by this update.
+
 ## 2026-12-24 — Publish the shared dependency through GT3-lux
 
 - Created the user-approved `luxsolari/GT3-lux` GitHub fork of `matt-pulsipher/GT3-revisited`. Local `origin` now names the fork; the original repository is retained as `upstream`.
