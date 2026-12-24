@@ -63,8 +63,12 @@ struct ModEventRace {
     // The grid (ours: GT3's records have no field for it). 0: GT3's, the opponents drawn from the pool at random and lined up
     // by weight per power, the best on pole; 1: the pool's cars in its order from pole (repeating them past its end).
     int grid = 0;
-    // The player's place on the grid: 1 pole; 0 behind the opponents (GT3's).
+    // The player's place on the grid: 1 pole; 0 behind the opponents; -1 random (GT4 host extension).
     int place = 0;
+    // Host-generated entrants relative to the entering player's car: 0 listed pool, 1 same class,
+    // 2 same car. Persisted by the shared event format; implemented by GT4 Revisited's race setup.
+    int opponent_cars = 0;
+    bool qualifying = false; // GT4 host extension: Free Qualify first; its grid overrides place
 };
 
 // The entry limits and time limits a file sets, as the files write them, for every game that reads this format

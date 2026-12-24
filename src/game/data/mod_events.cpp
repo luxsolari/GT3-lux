@@ -83,6 +83,7 @@ const char* const kStarts[] = {"league", "standing", "rolling"};
 const char* const kWears[] = {"league", "off", "on"};
 const char* const kCatchUps[] = {"league", "off", "on"};
 const char* const kGrids[] = {"drawn", "listed"};
+const char* const kOpponentCars[] = {"listed", "class", "model"};
 const char* const kTireRules[] = {"", "standard tires", "standard or sports tires", "dirt tires", "snow tires"};
 const char* const kCountryNames[] = {"", "Japan", "USA", "UK", "Italy", "France", "Germany", "Europe"};
 
@@ -324,15 +325,21 @@ std::optional<ModEventDef> parse_mod_event(std::string_view text, const std::str
         }
         r.opponents = parse_lineup(get(sec.c_str(), "opponents"));
         if (const std::optional<long> cars = integer(get(sec.c_str(), "cars"))) r.cars = int(std::clamp<long>(*cars, 0, ModEventDef::kMaxOpponents));
+        r.opponent_cars = keyword(get(sec.c_str(), "opponent_cars"), kOpponentCars, "opponents' cars", "[" + sec + "] opponent_cars", warnings);
         r.skill = keyword(get(sec.c_str(), "skill"), kSkills, "skill", "[" + sec + "] skill", warnings) - 1;
         r.start = keyword(get(sec.c_str(), "start"), kStarts, "start", "[" + sec + "] start", warnings) - 1;
         r.wear = keyword(get(sec.c_str(), "tire_wear"), kWears, "tire wear", "[" + sec + "] tire_wear", warnings) - 1;
         r.catch_up = keyword(get(sec.c_str(), "catch_up"), kCatchUps, "catch-up", "[" + sec + "] catch_up", warnings) - 1;
         r.grid = keyword(get(sec.c_str(), "grid"), kGrids, "grid", "[" + sec + "] grid", warnings);
+        const std::string qualifying = to_lower(get(sec.c_str(), "qualifying"));
+        r.qualifying = qualifying == "on" || qualifying == "true" || qualifying == "1";
         if (const std::string place = get(sec.c_str(), "place"); !place.empty() && to_lower(place) != "last") {
-            const std::optional<long> n = integer(place);
-            if (n && *n >= 1) r.place = int(std::min<long>(*n, ModEventDef::kMaxOpponents + 1));
-            else if (warnings) warnings->push_back("[" + sec + "] place: last or a place from 1 (pole), not '" + place + "'");
+            if (to_lower(place) == "random") r.place = -1;
+            else {
+                const std::optional<long> n = integer(place);
+                if (n && *n >= 1) r.place = int(std::min<long>(*n, ModEventDef::kMaxOpponents + 1));
+                else if (warnings) warnings->push_back("[" + sec + "] place: last, random or a place from 1 (pole), not '" + place + "'");
+            }
         }
         if (const int minutes = number(sec, "time_limit", 1, kModEventMaxTimeLimit, 1)) {
             if (r.section) {
@@ -433,7 +440,10 @@ std::string format_mod_event(const ModEventDef& d) {
         if (r.catch_up >= 0) ini.set(sec, "catch_up", kCatchUps[std::clamp(r.catch_up, -1, 1) + 1]);
         if (r.grid > 0) ini.set(sec, "grid", kGrids[std::clamp(r.grid, 0, 1)]);
         if (r.place > 0) ini.set(sec, "place", std::to_string(r.place));
+        else if (r.place == -1) ini.set(sec, "place", "random");
+        if (r.qualifying) ini.set(sec, "qualifying", "on");
         if (r.cars >= 0) ini.set(sec, "cars", std::to_string(r.cars));
+        if (r.opponent_cars > 0) ini.set(sec, "opponent_cars", kOpponentCars[std::clamp(r.opponent_cars, 0, 2)]);
         if (!r.opponents.empty() && !d.championship) ini.set(sec, "opponents", format_lineup(r.opponents));
     }
     for (const ModEventTune& t : d.tunes) {
