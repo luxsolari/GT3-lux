@@ -1,5 +1,11 @@
 # Journal
 
+## 2026-12-26 — Gloss paint was classed matte (branch `gt4r-sky-tint`)
+
+- `cinema_aux.frag`: a car pixel on the frame alpha is matte only at exactly full alpha (> 0.996), not above 0.98. Gloss paint stores GS 0x7F (253/255 = 0.992); only 0x80 (255) skips the reflection.
+- Found by false-colour stills and a temporary log of each car draw's alpha range: 88 draws had texture alpha 253..253, 363 had 255..255.
+- Verified: stills with and without ray tracing, chase and cockpit, Nürburgring 12:00, 17:00, 19:12, 22:00 and Hong Kong; `gt3r_tests` without a disc 0 failures, 373 skipped. Frame rate and shimmer in motion unchecked. Alpha values read in one race only.
+
 ## 2026-12-26 — Clear coat and glass reflections (branch `gt4r-sky-tint`)
 
 - `cinema_lighting.frag`: car paint and windows reflect by one Schlick law (F0 0.04 paint, 0.08 window), the reflected share taken from what is beneath; no separate day, night or ray-traced gains. Windows also show the reflection cube where no ray hit.

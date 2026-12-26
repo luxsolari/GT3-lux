@@ -69,11 +69,11 @@ void main() {
     float metal_mask = u.view_up.w;
 
     // Car bodies with kFrameAlpha keep their reflectivity per pixel in tex.a * v_color_a. The GS's TEST.DATE
-    // (DATM 0) skips the reflection where the frame alpha is 0x80 (1.0), and alpha 0 reflects nothing, so both
-    // (below 0.10 or above 0.98) are matte: plastic, diffusers, vents, plates.
+    // (DATM 0) skips the reflection where the frame alpha is exactly 0x80 (255 here), and alpha 0 reflects
+    // nothing: both are matte (plastic, diffusers, vents, plates). 0x7F (253) is the glossiest paint.
     if (mat_class > 0.75 && mat_class < 1.5 && u.mat_diff.w > 0.5) {
         float gloss = clamp(tex.a * v_color_a, 0.0, 1.0);
-        if (gloss < 0.10 || gloss > 0.98) {
+        if (gloss < 0.10 || gloss > 0.996) {
             mat_class = 0.85; // a car's matte part
             roughness = 0.84;
             metal_mask = 0.0;
