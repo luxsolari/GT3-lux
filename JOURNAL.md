@@ -1,5 +1,10 @@
 # Journal
 
+## 2026-12-26 — Clear coat and glass reflections (branch `gt4r-sky-tint`)
+
+- `cinema_lighting.frag`: car paint and windows reflect by one Schlick law (F0 0.04 paint, 0.08 window), the reflected share taken from what is beneath; no separate day, night or ray-traced gains. Windows also show the reflection cube where no ray hit.
+- Verified: stills with and without ray tracing; rear window at noon 13,23,31 -> 19,29,38; `gt3r_tests` without a disc 0 failures, 373 skipped. Frame rate unmeasured.
+
 ## 2026-12-26 — Lighting for a day/night cycle (branch `gt4r-sky-tint`)
 
 - `CinemaSettings`: `sun_scale`, `sky_scale`, `albedo_vertex_color` (scenery albedo takes vertex colours).

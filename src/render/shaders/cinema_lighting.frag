@@ -468,16 +468,11 @@ void main() {
                 has_refl = has_refl || (rt_hit_w > 0.001);
             }
             if (has_refl) {
-                float fres = do_rt_refl ? (0.06 + 0.94 * pow(1.0 - ndv, 3.8))
-                                        : (0.03 + 0.97 * pow(1.0 - ndv, 5.0));
-                float rt_boost = do_rt_refl ? 2.45 : 1.0;
-                float env_gain = rt_on ? ((u.sun_dir_world.w > 0.5) ? (0.28 * alb_tex.a + 0.08) : (0.17 * alb_tex.a + 0.04)) * rt_boost
-                                       : ((u.sun_dir_world.w > 0.5) ? (0.24 * alb_tex.a + 0.06) : (0.14 * alb_tex.a + 0.03));
-                // The model's own reflection a little weaker where traced reflections replace it, so the paint stays deep.
-                if (do_rt_refl && rt_hit_w > 0.01) {
-                    hdr *= mix(1.0, 0.72, clamp(rt_hit_w * fres * coat_w * 1.4, 0.0, 0.45));
-                }
-                hdr += env_col * fres * env_gain * mix(0.65, 1.0, sun_vis);
+                // A clear coat over the paint (IOR 1.5): it reflects a few percent head-on and nearly everything at a
+                // glancing angle, by day as by night, and what it reflects does not reach the paint beneath.
+                float fres = (0.04 + 0.96 * pow(1.0 - ndv, 5.0)) * coat_w;
+                hdr *= 1.0 - fres;
+                hdr += env_col * fres * mix(0.65, 1.0, sun_vis);
             }
         } else if (is_car_glass) {
             vec3 spec_glass = cook_torrance_spec(N_world, V_world, sun_w, rt_on ? 0.08 : 0.09, vec3(rt_on ? 0.04 : 0.055));
@@ -486,15 +481,14 @@ void main() {
             float g_knee = rt_on ? 1.8 : 2.0;
             if (g_lum > g_knee) g_rad *= (g_knee + (rt_on ? 1.1 : 1.2) * log2(1.0 + (g_lum - g_knee) * 0.35)) / max(g_lum, 1e-5);
             hdr += g_rad;
+            // A window: two faces of glass reflect about 8 % head-on, the sky and the surroundings where no ray hit.
+            vec3 refl = u.sun_color.w > 0.5 ? srgb_to_lin(texture(u_env, reflect(-V_world, N_world)).rgb) : vec3(0.0);
             if (do_rt_refl) {
                 vec4 rtr = sample_rt_refl_bilat(v_uv, depth, N_view);
-                // True dielectric Schlick Fresnel (F0 = 0.04, pow5) with dark-tinted glass contrast so windows
-                // stay deep glossy black instead of frosted milky grey, reflecting crisp bright lights & neon.
-                float fres = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
-                float rl = dot(rtr.rgb, vec3(0.2126, 0.7152, 0.0722));
-                vec3 crisp_r = rtr.rgb * smoothstep(0.06, 0.38, rl);
-                hdr += crisp_r * clamp(rtr.a, 0.0, 1.0) * fres * 0.48;
+                refl = mix(refl, rtr.rgb, clamp(rtr.a, 0.0, 1.0));
             }
+            float g_fres = 0.08 + 0.92 * pow(1.0 - ndv, 5.0);
+            hdr = hdr * (1.0 - g_fres) + refl * g_fres;
         } else if (is_road) {
             vec3 spec_road = cook_torrance_spec(N_world, V_world, sun_w, rough, vec3(0.035));
             float road_gain = u.sun_dir_view.w > 0.5 ? 0.50 : 0.24;
