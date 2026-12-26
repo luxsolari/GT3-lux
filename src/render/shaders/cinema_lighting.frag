@@ -172,9 +172,9 @@ float eval_headlight_cookie(vec3 neg_L, vec3 bdir) {
     if (fwd <= 0.45) return 0.0;
     vec3 right = normalize(cross(bdir, vec3(0.0, 1.0, 0.0)));
     vec3 up = cross(right, bdir);
-    // Project onto virtual ~44 deg half-angle beam plane (tan(44 deg) ~ 0.96).
-    vec2 ndc = vec2(dot(neg_L, right), dot(neg_L, up)) / (fwd * 0.96);
-    float edge = smoothstep(1.0, 0.72, max(abs(ndc.x), abs(ndc.y)));
+    // Project onto a virtual beam plane: about 53 degrees to each side, 44 up and down.
+    vec2 ndc = vec2(dot(neg_L, right) / 1.35, dot(neg_L, up) / 0.96) / fwd;
+    float edge = smoothstep(1.0, 0.45, max(abs(ndc.x), abs(ndc.y)));
     if (edge <= 0.001) return 0.0;
 
     // A wide, flat throw that reaches the barriers and walls 15-40 m ahead (the cars ahead throw sharp silhouettes on
@@ -345,7 +345,8 @@ void main() {
 
     // With ray tracing on (rt_info.x >= 0.5) the materials take their ray-traced tuning; off, the pass is as without it.
     bool rt_on = u.rt_info.x >= 0.5;
-    vec3 albedo = max(srgb_to_lin(alb_tex.rgb), vec3(rt_on ? 0.008 : 0.03));
+    // (a floor just above black: a higher one turns asphalt, foliage and shaded walls one flat grey under lamps)
+    vec3 albedo = max(srgb_to_lin(alb_tex.rgb), vec3(0.002));
     bool is_road      = (mat_class > 0.25 && mat_class < 0.65);
     bool is_car_matte = (mat_class >= 0.65 && mat_class < 0.95);
     bool is_car_paint = (mat_class >= 0.95 && mat_class < 1.5);
@@ -522,11 +523,29 @@ void main() {
         vec3 dyn_spec = vec3(0.0);
         vec3 diff_albedo = is_car_glass ? vec3(do_rt_light_sh ? 0.04 : 0.03)
                          : is_car_paint ? (albedo * (do_rt_light_sh ? 0.48 : 0.42))
-                         : do_rt_light_sh ? mix(albedo, clamp(base_lin * 1.8, vec3(0.015), vec3(0.75)), 0.35)
-                                          : mix(albedo, clamp(base_lin * 1.8, vec3(0.04), vec3(0.85)), 0.35);
+                         : albedo; // the surface's own colour, not the already darkened picture
         vec3 f0_car_base = mix(vec3(0.04), albedo, do_rt_light_sh ? 0.65 : 0.72);
         float coat_w = clamp(alb_tex.a, 0.18, 1.0);
         float max_alb = max(max(albedo.r, albedo.g), albedo.b);
+        // Relief for the lamps' light only: the albedo's brightness read as height (dark joints sunk), tilting the normal.
+        // Headlamps sit by the eye and light a flat polygon head on, and these courses have no normal maps. Faded out with
+        // distance, where the texels are finer than the pixels and it would shimmer.
+        vec3 N_relief = N_world;
+        float relief_fade = is_car ? 0.0 : 1.0 - smoothstep(20.0, 45.0, depth);
+        if (relief_fade > 0.0) {
+            const vec3 kLum = vec3(0.2126, 0.7152, 0.0722);
+            vec2 px = 1.5 / vec2(textureSize(u_alb, 0));
+            float hl = sqrt(dot(srgb_to_lin(texture(u_alb, v_uv - vec2(px.x, 0.0)).rgb), kLum));
+            float hr = sqrt(dot(srgb_to_lin(texture(u_alb, v_uv + vec2(px.x, 0.0)).rgb), kLum));
+            float ht = sqrt(dot(srgb_to_lin(texture(u_alb, v_uv - vec2(0.0, px.y)).rgb), kLum));
+            float hb = sqrt(dot(srgb_to_lin(texture(u_alb, v_uv + vec2(0.0, px.y)).rgb), kLum));
+            // The screen's right and up laid into the surface.
+            vec3 cam_r = u.inv_view[0].xyz, cam_u = u.inv_view[1].xyz;
+            vec3 tr = normalize(cam_r - N_world * dot(cam_r, N_world));
+            vec3 tu = normalize(cam_u - N_world * dot(cam_u, N_world));
+            vec2 slope = clamp(vec2(hr - hl, ht - hb) * 6.0, vec2(-1.2), vec2(1.2)) * relief_fade;
+            N_relief = normalize(N_world - tr * slope.x - tu * slope.y);
+        }
 
         uvec2 rt_vis_uniform = uvec2(0xFFFFFFFFu);
         uvec2 rt_vis_masks[9];
@@ -559,8 +578,8 @@ void main() {
             float cos_outer = u.light_dir[i].w;
             bool is_headlight = (cos_outer > 0.4);
             // Aggregate asphalt micro-roughness catches grazing headlights 40-55 m downrange even at L.y ~ 0.03.
-            float ndl_eff = (is_road && is_headlight && do_rt_light_sh)
-                ? max(ndl, 0.24 * smoothstep(-0.02, 0.06, L.y))
+            float ndl_eff = (is_road && is_headlight)
+                ? max(ndl, (do_rt_light_sh ? 0.24 : 0.15) * smoothstep(-0.02, 0.06, L.y))
                 : ndl;
             if (ndl_eff <= 0.0) continue;
 
@@ -595,8 +614,8 @@ void main() {
             // Realistic racing headlight throw when RT shadows are active: reaches 50 m downrange & walls without
             // over-exposing close car bumpers into chalk white; classic curve when RT is off.
             float att_diff = (is_headlight && do_rt_light_sh)
-                ? ((win * win) / (0.14 * d2 + 1.25 * d + 15.0))
-                : ((win * win) / (d2 + (is_headlight ? 3.2 : 1.5)));
+                ? ((win * win) / (0.03 * d2 + 0.8 * d + 20.0)) // (flat enough to carry the road from a bumper-high lamp)
+                : (is_headlight ? (win * win) / (0.04 * d2 + 2.0 * d + 17.0) : (win * win) / (d2 + 1.5)); // (a lamp's throw, not a bulb's)
             float att_spec = is_headlight
                 ? (do_rt_light_sh ? min((win * win) / (0.30 * d2 + 0.95 * d + 6.5), 0.75)
                                   : min((win * win) / (d2 + 0.55), 2.2))
@@ -645,7 +664,8 @@ void main() {
             // The lamp's radius (m): headlights 0.14, other spots 0.10, point lights (streetlamps) 0.28.
             float light_r = is_headlight ? 0.14 : ((cos_outer > -1.5) ? 0.10 : 0.28);
 
-            vec3 diff = diff_albedo * (ndl_eff / kPi);
+            float relief = relief_fade > 0.0 ? clamp((dot(N_relief, L) + 0.25) / (max(dot(N_world, L), 0.0) + 0.25), 0.35, 1.9) : 1.0;
+            vec3 diff = diff_albedo * (ndl_eff * relief / kPi);
             if (is_car_paint) {
                 vec3 F_coat;
                 vec3 s_coat = cook_torrance_spec_area(N_world, V_world, L, do_rt_light_sh ? 0.065 : 0.055, vec3(0.045), light_r, d, F_coat) * coat_w;

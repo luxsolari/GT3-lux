@@ -163,6 +163,9 @@ struct DrawOptions {
         bool own_table = false;
         std::array<std::array<u8, 3>, 256> table{};
     } post_grade;
+    // The full-lighting path (cinema tier3) applies only post_grade's mid gray, as an exposure held to 0.7 .. 1.85:
+    // this has the whole grade drawn over its picture instead (a game's time of day).
+    bool grade_after_cinema = false;
     // the dissolve: the picture frozen by `snapshot` (the last one shown before this draw)
     // over it at weight `dissolve`; the trail: the last picture shown at weight `trail`
     // (recursive: it holds its own trail). `keep_last` keeps every picture for them.
@@ -220,6 +223,9 @@ struct DrawOptions {
     // Screen draws over the picture before the grade (the sun glare, the lamp glows; in the
     // draw rectangle's units, ScreenBatch::rect).
     const ScreenBatch* overlay = nullptr;
+    // Screen draws over the graded picture, under the vignette: light sources a dark grade must not dim (a game's
+    // lamp glows at night). As `overlay` otherwise.
+    const ScreenBatch* lights = nullptr;
     // Drawn over the graded picture, under the dissolve and the trail (the replay vignette).
     const ScreenBatch* vignette = nullptr;
     // Fixed internal resolution (e.g. the PS2's 640x448), upscaled to the rectangle;
@@ -360,6 +366,8 @@ struct DrawItem {
     // reflection_scale): GT3's car colour scale (fn_0024F580(0, s)), e.g. 0 for a black
     // silhouette.
     float tint = 1.0f;
+    // A colour on top of `tint`, per channel: a game's time of day on everything but the sky.
+    float color_tint[3] = {1, 1, 1};
     // Prize scenes (.prm loaded with gtm1::Options::static_env_maps) and course environment
     // passes (chunk kind 2, gtm1::Options::course_env_maps): textured kEnvironmentMap
     // primitives sample their own texture as a sphere map with GT3's reflection kernel
@@ -609,7 +617,7 @@ private:
     // --- The passes after the scene (presentation §L6): DrawOptions::haze, late items, overlay,
     // vignette. Screen geometry for the frame goes up in one copy pass; each batch's first index.
     struct ScreenUpload {
-        u32 haze = 0, overlay = 0, vignette = 0;
+        u32 haze = 0, overlay = 0, vignette = 0, lights = 0;
         bool ok = false;
     };
     ScreenUpload upload_screen(SDL_GPUCommandBuffer* cmd, const DrawOptions& o, int picture_w, int picture_h);

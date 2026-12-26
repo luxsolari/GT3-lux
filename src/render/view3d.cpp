@@ -786,7 +786,10 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
     // CinemaPass's picture (hdr_overlay_post). The scene's own HDR targets (hdr_pass, ensure_hdr) are not drawn into.
     const bool cinema_hdr = opt.cinema.tier3 && !opt.transmission && !opt.repeated;
     const bool hdr_pass = false;
-    const bool vignette = screen.ok && opt.vignette && !opt.vignette->empty();
+    // (`vignette`: anything to draw over the graded picture, the lights or the vignette itself.)
+    const bool lit = screen.ok && opt.lights && !opt.lights->empty();
+    const bool shaded = screen.ok && opt.vignette && !opt.vignette->empty();
+    const bool vignette = lit || shaded;
     const bool want_grade_only = !cinema_hdr && opt.post_grade.on && !vignette &&
                                  !(opt.dissolve > 0 && snap_valid_) && !(opt.trail > 0 && last_valid_);
     const bool fused_grade = want_grade_only && !ctx_.gles() && !opt.cinema.any() && !mods_this_draw_ &&
@@ -999,7 +1002,8 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
         pass = SDL_BeginGPURenderPass(cmd, &pt, 1, single ? nullptr : &pd);
         if (ctx_.stencil()) SDL_SetGPUStencilReference(pass, 1);
         encode_post(cmd, pass, staged, pw, ph, 1.0f, opt.post_grade.on ? &opt.post_grade : nullptr, table, single);
-        if (vignette) encode_screen(cmd, pass, *opt.vignette, screen.vignette, false);
+        if (lit) encode_screen(cmd, pass, *opt.lights, screen.lights, false);
+        if (shaded) encode_screen(cmd, pass, *opt.vignette, screen.vignette, false);
         if (opt.dissolve > 0 && snap_valid_)
             encode_post(cmd, pass, snap_, snap_w_, snap_h_, std::min(opt.dissolve, 1.0f), nullptr, nullptr, single);
         if (opt.trail > 0 && last_valid_ && !(opt.cinema.tier2 && opt.cinema.motion_blur))
@@ -1016,6 +1020,21 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
         cinema_->encode(cmd, color_, color_, cinema_hdr, pw, ph, width_, height_, view, proj, eye,
                         items, opt, cycle);
     }
+    if (cinema_hdr && opt.grade_after_cinema && opt.post_grade.on && ensure_post(&scene_)) {
+        SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
+        SDL_GPUTextureLocation from{}, to{};
+        from.texture = color_, to.texture = scene_;
+        SDL_CopyGPUTextureToTexture(copy, &from, &to, u32(width_), u32(height_), 1, false);
+        SDL_EndGPUCopyPass(copy);
+        SDL_GPUTexture* table = opt.post_grade.own_table ? grade_table_texture(cmd, opt.post_grade) : nullptr;
+        SDL_GPUColorTargetInfo gt{};
+        gt.texture = color_;
+        gt.load_op = SDL_GPU_LOADOP_LOAD;
+        gt.store_op = SDL_GPU_STOREOP_STORE;
+        pass = SDL_BeginGPURenderPass(cmd, &gt, 1, nullptr);
+        encode_post(cmd, pass, scene_, width_, height_, 1.0f, &opt.post_grade, table, true);
+        SDL_EndGPURenderPass(pass);
+    }
     if (hdr_overlay_post) {
         // The vignette, the frozen picture and the last one over CinemaPass's picture (color_), in one single-sample
         // pass (the trail left out under tier2's motion blur, as in the post passes).
@@ -1025,7 +1044,8 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
         pt.store_op = SDL_GPU_STOREOP_STORE;
         pt.cycle = false;
         pass = SDL_BeginGPURenderPass(cmd, &pt, 1, nullptr);
-        if (vignette) encode_screen(cmd, pass, *opt.vignette, screen.vignette, false, true);
+        if (lit) encode_screen(cmd, pass, *opt.lights, screen.lights, false, true);
+        if (shaded) encode_screen(cmd, pass, *opt.vignette, screen.vignette, false, true);
         if (opt.dissolve > 0 && snap_valid_)
             encode_post(cmd, pass, snap_, snap_w_, snap_h_, std::min(opt.dissolve, 1.0f), nullptr, nullptr, true);
         if (opt.trail > 0 && last_valid_ && !(opt.cinema.tier2 && opt.cinema.motion_blur))
@@ -1382,11 +1402,11 @@ void View3D::encode_post(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, SDL
 View3D::ScreenUpload View3D::upload_screen(SDL_GPUCommandBuffer* cmd, const DrawOptions& o, int picture_w,
                                            int picture_h) {
     ScreenUpload up;
-    const ScreenBatch* batches[3] = {o.haze, o.overlay, o.vignette};
-    u32* firsts[3] = {&up.haze, &up.overlay, &up.vignette};
+    const ScreenBatch* batches[4] = {o.haze, o.overlay, o.vignette, o.lights};
+    u32* firsts[4] = {&up.haze, &up.overlay, &up.vignette, &up.lights};
     std::vector<scene::Vertex> verts;
     std::vector<u32> idx;
-    for (int k = 0; k < 3; ++k) {
+    for (int k = 0; k < 4; ++k) {
         const ScreenBatch* b = batches[k];
         *firsts[k] = u32(idx.size());
         if (!b || b->empty()) continue;
@@ -2715,7 +2735,8 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
             return;
         bool background = v.item->background;
         PipelineKey key;
-        key.blend = (p.flags & scene::kMultiplyDest) ? BlendMode::MultiplyDest
+        key.blend = (p.flags & scene::kIlluminate)     ? BlendMode::Illuminate
+                    : (p.flags & scene::kMultiplyDest) ? BlendMode::MultiplyDest
                     : (p.flags & scene::kAdditive)   ? BlendMode::Additive
                     : (p.flags & scene::kAlphaBlend) ? BlendMode::Alpha
                                                      : BlendMode::Opaque;
@@ -2901,7 +2922,8 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
                                       key.alpha == AlphaWrite::Write && !blended_p;
                 const bool force_a1 = (((opt.clear[3] < 1.0f && !cover_fa) || full_cut) && !blended_p) ||
                                       (key.cover_alpha == 1 && opt.transmission);
-                const bool tint_id = v.item->alpha == 1.0f && v.item->tint == 1.0f;
+                const bool tint_id = v.item->alpha == 1.0f && v.item->tint == 1.0f && v.item->color_tint[0] == 1.0f &&
+                                     v.item->color_tint[1] == 1.0f && v.item->color_tint[2] == 1.0f;
                 if (!is_sheen && !force_a1 && tint_id && !opt.quantize_rgb5 && v.item->fade >= 1.0f && half <= 2) {
                     key.fast_plain = true;
                     key.fast_uvr = has_uv_region;
@@ -3058,7 +3080,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
             const bool multiplied = !v.item->late && !spin_mask;
             const int fix = opt.picture_scale != 1.0f && multiplied ? picture_fix(opt.picture_scale) : 128;
             const int pre = multiplied ? std::clamp(v.item->pre_fix, 0, 255) : 128;
-            const bool adds = key.blend == BlendMode::Additive || key.blend == BlendMode::DestAlphaAdd;
+            const bool adds = key.blend == BlendMode::Additive || key.blend == BlendMode::DestAlphaAdd || key.blend == BlendMode::Illuminate;
             float pic_x = 0.0f, pic_y = 0.0f;
             picture_coefficients(pre, fix, adds, pic_x, pic_y);
             ffu.picture[0] = (1.0f + pic_x) * (1.0f / 255.0f);
@@ -3237,7 +3259,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
             fu.wheel_blur[3] = float(v.item->half_samples == 1 ? even : all & ~even);
         }
         fu.tint[3] = std::max(v.item->alpha, 0.0f); // > 1 (blended items): the blend clamps
-        fu.tint[0] = fu.tint[1] = fu.tint[2] = v.item->tint;
+        for (int i = 0; i < 3; ++i) fu.tint[i] = v.item->tint * v.item->color_tint[i];
         fu.output[1] = guard ? 1.0f : 0.0f; // model.vert sends the colour times w
         fu.output[2] = v.item->texture && v.item->gs_bilinear ? 1.0f : 0.0f;
         fu.output[3] = (p.flags & scene::kDestAlphaTest) && key.stencil != 3 ? 1.0f : 0.0f;
@@ -3245,7 +3267,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
         const bool multiplied = !v.item->late && !spin_mask;
         const int fix = opt.picture_scale != 1.0f && multiplied ? picture_fix(opt.picture_scale) : 128;
         const int pre = multiplied ? std::clamp(v.item->pre_fix, 0, 255) : 128;
-        const bool adds = key.blend == BlendMode::Additive || key.blend == BlendMode::DestAlphaAdd;
+        const bool adds = key.blend == BlendMode::Additive || key.blend == BlendMode::DestAlphaAdd || key.blend == BlendMode::Illuminate;
         picture_coefficients(pre, fix, adds, fu.picture[0], fu.picture[1]);
         const bool region = textured && !v.item->texture && !v.item->wheel_blur; // (the spin blurs sample around the wheel)
         for (int i = 0; i < 4; ++i) fu.uv_region[i] = region ? p.uv_region[i] : 0.0f;

@@ -1,5 +1,20 @@
 # Journal
 
+## 2026-12-26 — Lighting for a day/night cycle (branch `gt4r-sky-tint`)
+
+- `CinemaSettings`: `sun_scale`, `sky_scale`, `albedo_vertex_color` (scenery albedo takes vertex colours).
+- `cinema_lighting.frag`: albedo floor near black (0.03 turned dark surfaces one grey), lamps light the albedo and not a blend with the darkened picture, surface relief from albedo, wider headlamp pattern, flatter distance falloff on both lamp paths.
+- `cinema_scene.cpp`: headlamps reach 130 m, dip less without ray tracing, wider cone. Affects every night race.
+- Verified: `gt3r_tests` without a disc, 0 failures, 373 skipped; GT4R disc suite and stills. Frame rate unmeasured.
+
+## 2026-12-25 — `DrawItem::color_tint` (branch `gt4r-sky-tint`, uncommitted)
+
+- `BlendMode::Illuminate` / `kIlluminate`: Cs * Cd + Cd, a light on what is drawn.
+- `DrawOptions::lights`: a ScreenBatch drawn over the graded picture, under the vignette.
+- `DrawOptions::grade_after_cinema`: the full `post_grade` drawn over the tier3 picture instead of its mid-gray exposure.
+- Per-channel colour on top of `tint`, so GT4R can colour everything but the sky by time of day. Items with it leave the fast pipeline.
+- Verified: Release `gt3r_tests` without a disc, 0 failures, 373 skipped. No test covers the new field.
+
 ## 2026-12-25 — Merge upstream GT3 Revisited through 628077a
 
 - Merged 38 upstream commits into `gt4r-expanded-event-rules` (`a576b52`), no conflicts.

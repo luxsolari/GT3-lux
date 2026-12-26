@@ -13,13 +13,14 @@ layout(location = 2) in vec2 v_uv;
 layout(location = 3) in vec4 v_prev_clip;
 layout(location = 4) in vec2 v_clip_info;
 layout(location = 5) in float v_color_a;
+layout(location = 6) in vec3 v_color_rgb;
 
 layout(set = 2, binding = 0) uniform sampler2D u_tex;
 
 layout(set = 3, binding = 0) uniform AuxFragUniforms {
     vec4 params;   // x: alpha reference (<= 0: off), y: roughness, z: material class (as o_vm.w), w: 1 = has prev_mvp
     vec4 view_up;  // xyz: world +Y in view space; w: on cars the clearcoat/metal mask, on scenery 1 = wet road
-    vec4 inv_res;  // xy: 1/w, 1/h; zw: 0
+    vec4 inv_res;  // xy: 1/w, 1/h; z: the vertex colour's factor on the albedo (0: not used); w: 0
     vec4 mat_diff; // rgb: diffuse tint (the car's paint); w: 1 = clearcoat mask from tex.a * v_color_a
 } u;
 
@@ -99,7 +100,9 @@ void main() {
         }
     }
 
-    vec3 surf_alb = clamp(tex.rgb * u.mat_diff.rgb, vec3(0.0), vec3(1.0));
+    // (the road's test above reads the texture alone) A course's colour and baked shading are largely in its vertex colours.
+    vec3 shade = u.inv_res.z > 0.0 ? v_color_rgb * u.inv_res.z : vec3(1.0);
+    vec3 surf_alb = clamp(tex.rgb * u.mat_diff.rgb * shade, vec3(0.0), vec3(1.0));
     // R10G10B10A2_UNORM: 4 bytes a pixel, half of RGBA16F.
     o_dn = vec4(n * 0.5 + 0.5, 1.0);
     o_vm = vec4(vel, roughness, mat_class);

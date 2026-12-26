@@ -83,6 +83,8 @@ enum PrimitiveFlags : u32 {
     // alpha); kFullAlphaAll: all of them.
     kFullAlphaSome = 1u << 21,
     kFullAlphaAll = 1u << 22,
+    // Colour x what is there, added to it (alpha unused): a light on the surface, keeping its texture.
+    kIlluminate = 1u << 23,
 };
 
 // Fixed-function lighting material of a lit primitive (GT3 cars: GTM1 material

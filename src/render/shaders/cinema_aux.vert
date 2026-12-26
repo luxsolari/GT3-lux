@@ -21,6 +21,7 @@ layout(location = 2) out vec2 v_uv;
 layout(location = 3) out vec4 v_prev_clip;
 layout(location = 4) out vec2 v_clip_info; // x: far_diff, y: near_diff
 layout(location = 5) out float v_color_a;
+layout(location = 6) out vec3 v_color_rgb;
 
 void main() {
     vec4 cur = u.cur_mvp * vec4(a_pos, 1.0);
@@ -34,4 +35,5 @@ void main() {
     float near_diff = u.params.y > 0.0 ? (u.params.y - (-vp.z)) : -1.0;
     v_clip_info = vec2(far_diff, near_diff);
     v_color_a = a_color.a;
+    v_color_rgb = a_color.rgb;
 }

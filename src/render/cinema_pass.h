@@ -129,6 +129,13 @@ struct CinemaOptions {
     // Scene metadata
     bool wet_road = false;
     bool night_course = false;
+    // Factors (linear light) on the sun's and on the sky's and ambient light this pass works with: a game whose
+    // time of day darkens the course's daytime values. 1: the course's own.
+    float sun_scale[3] = {1.0f, 1.0f, 1.0f};
+    float sky_scale[3] = {1.0f, 1.0f, 1.0f};
+    // The scenery's albedo takes its vertex colours (a day course's colour and shading), so lamps light what it looks
+    // like by day. Off for courses whose vertex colours hold their night lighting.
+    bool albedo_vertex_color = false;
     bool on_board = false; // an on-board camera: motion blur's shutter shorter and its streaks capped lower
     bool has_shadow_dir = false;
     Vec3 shadow_dir{0.4f, 0.8f, 0.4f}; // toward the sun, from the course's own shadows, so the cars' fall the same way
