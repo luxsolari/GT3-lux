@@ -1,5 +1,11 @@
 # Journal
 
+## 2026-12-25 — Merge upstream GT3 Revisited through 628077a
+
+- Merged 38 upstream commits into `gt4r-expanded-event-rules` (`a576b52`), no conflicts.
+- Verified: Release `gt3r_tests` without a disc, 0 failures, 373 skipped. No GT3 disc run.
+- Also covered by GT4-lux's build and Spec II disc suite. Not pushed.
+
 ## 2026-12-24 — Synchronize the engine fork with current upstream
 
 - Synced `GT3-lux/master` and local master to upstream `2a80d9a`. Merged that head into `gt4r-expanded-event-rules` as `428b29c`; preserved the previous branch at `backup/gt4r-expanded-event-rules-before-refresh-20261224` (`d493bd6`).
