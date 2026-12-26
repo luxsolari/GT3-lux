@@ -1,5 +1,10 @@
 # Journal
 
+## 2026-12-26 — The GT4 fork is now GT4 Apex-Spec
+
+- GT4-lux is renamed GT4 Apex-Spec; this fork stays its engine. Only the README note changed here.
+- Left as written: upstream docs and comments about upstream's GT4 Revisited, the attribution strings and `GT3R_UPSTREAM`.
+
 ## 2026-12-25 — Merge upstream GT3 Revisited through 628077a
 
 - Merged 38 upstream commits into `gt4r-expanded-event-rules` (`a576b52`), no conflicts.
