@@ -1,4 +1,5 @@
 #include "render/cinema_pass.h"
+#include "render/gpu_pass_timer.h"
 
 #include "base/log.h"
 #include "render/gpu_context.h"
@@ -153,7 +154,7 @@ struct RtShadowUBO {
     float light_pos[kMaxLights][4];
     float light_dir[kMaxLights][4];
     uint32_t tlas_roots[4]; // x: car_tlas_root, y: shadow_tlas_root (~0u if empty)
-    uint32_t twin_mask[4];  // x, y: the lights that are a car's second headlamp (Full only)
+    uint32_t twin_mask[4];  // x, y: the lights that are a car's second headlamp
 };
 
 struct RtReflectUBO {
@@ -419,6 +420,7 @@ float s2l(float c) { return std::pow(std::clamp(c, 0.0f, 1.0f), 2.2f); }
 
 CinemaPass::CinemaPass(GpuContext& ctx) : ctx_(ctx) {}
 CinemaPass::~CinemaPass() {
+    gpu_pass_timer().report();
     release_targets();
     release_pipelines();
 }
@@ -1716,7 +1718,7 @@ void CinemaPass::encode_csm(SDL_GPUCommandBuffer* cmd, const Mat4& view, const V
     }
 }
 
-SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* src_color, SDL_GPUTexture* dst_color,
+SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer*& cmd, SDL_GPUTexture* src_color, SDL_GPUTexture* dst_color,
                                    bool src_is_hdr, int pw, int ph, int cap_w, int cap_h, const Mat4& view,
                                    const Mat4& proj, const Vec3& eye, std::span<const DrawItem> items,
                                    const DrawOptions& opt, bool cycle) {
@@ -1724,6 +1726,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
     if (!ci.any() || pw <= 0 || ph <= 0) return nullptr;
     if (!ensure_pipelines()) return nullptr;
 
+    auto mark = [&](const char* label) { gpu_pass_timer().mark(ctx_.device(), cmd, label, ctx_.frame_serial()); };
     const CinemaTargets targets{cycle};
     const bool do_bloom = ci.tier1 && ci.bloom;
     const bool do_tonemap = ci.tier1 && ci.tonemap;
@@ -1798,6 +1801,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
     const float p23 = proj.at(2, 3);
     if (need_aux) {
         encode_aux(cmd, view, proj, eye, items, opt, use_prev_vp, prev_vp_, targets);
+        mark("gbuffer");
 
         // The half-resolution G-buffer in one pass: half_dn_, half_depth_ and the decoded velocity half_vel_. The
         // bilateral blurs, GTAO, shadow evaluation, SSGI, light culling and motion blur read these.
@@ -1823,6 +1827,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
             SDL_EndGPURenderPass(hp);
         }
     }
+    mark("half prep");
     const Mat4 prev_view_for_rt = prev_view_;
     prev_vp_ = cur_vp;
     prev_view_ = view;
@@ -1846,6 +1851,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
     float csm_inv_z[kCsmCount] = {1.0f / 149.0f, 1.0f / 279.0f};
     if (need_csm) {
         encode_csm(cmd, view, eye, sun_w, items, opt, csm_vp, csm_texel, csm_inv_z, targets);
+        mark("shadow maps");
     }
 
     const float tan_x = proj.at(0, 0) != 0.0f ? 1.0f / std::abs(proj.at(0, 0)) : 1.0f;
@@ -1931,6 +1937,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
         SDL_DispatchGPUCompute(cp, ltw, lth, 1);
         SDL_EndGPUComputePass(cp);
         light_mask_b = light_mask_;
+        mark("light cull");
     }
 
     // The dynamic lights a uniform block has room for, into its light_pos, light_dir and light_col: their count.
@@ -2040,6 +2047,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
         const bool scene_ready = rt_scene_->update(cmd, items, eye, 135.0f, do_shadows,
                                                    std::span<const RtShadowLightCone>(hl_cones, size_t(hl_count)), rt_mode >= 2) &&
                                  rt_scene_->valid();
+        mark("rt bvh");
         // A frame that waits for the pipelines alone moves the rays' noise on as a traced one does.
         if (scene_ready && !pipe_rt_shadow_ && rt_mode >= 2) ++rt_frame_;
         if (scene_ready && pipe_rt_shadow_) {
@@ -2089,7 +2097,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
                     for (int k = 0; k < 4; ++k) rsu.car_shade[i][k] = ci.car_shade[i][k];
                 }
                 const int nl_sh = do_dyn_lights ? pack_lights(rsu) : 0;
-                for (int i = 0; i < nl_sh && rt_full_res; ++i)
+                for (int i = 0; i < nl_sh; ++i) // (the shader shares one ray per pair only far from the lamps)
                     if ((*ci.lights)[size_t(i)].twin) rsu.twin_mask[i / 32] |= 1u << (i % 32);
                 rsu.extra[3] = float(nl_sh);
                 rsu.tlas_roots[0] = rt_scene_->car_tlas_root();
@@ -2098,6 +2106,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
                 SDL_DispatchGPUCompute(cp, gx, gy, 1);
                 SDL_EndGPUComputePass(cp);
             }
+            mark("rt shadow");
             if (do_shadows) {
                 const float sh_step = (rt_full_res ? 1.15f : 1.25f) * bilat_scale;
                 run_bilat_size(pipe_bilat_ao_, rt_sh_raw_, rt_sh_tmp_, rt_w_, rt_h_, sh_step, 0.0f, 0.08f, 12.0f);
@@ -2106,6 +2115,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
             }
             rt_light_vis_b = rt_light_vis_;
 
+            mark("rt shadow blur");
             // Phase 3: RT Glossy Car Paint, Glass, and Wet Road Reflections (Standard & Full).
             if (rt_mode >= 2 && rt_refl_raw_ && rt_refl_tmp_ && rt_refl_blur_) {
                 const auto rw = targets.storage(rt_refl_raw_);
@@ -2151,6 +2161,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
         }
     }
 
+    mark("rt reflect");
     rt_was_active_ = rt_active;
     if (rt_active) ctx_.note_ray_traced(); // (the device test's ray tracing trial waits for it)
 
@@ -2199,6 +2210,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
         shadow_tex = sh_blur_;
     }
 
+    mark("shadow eval");
     // The deferred lighting pass: linear HDR into hdr_a_.
     {
         const auto ct = targets.color(hdr_a_);
@@ -2277,11 +2289,13 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
         SDL_EndGPURenderPass(p);
     }
 
+    mark("lighting");
     // The cars' emissive light (lamps, brake rotors, exhaust flames), added to hdr_a_.
     if (do_tier3) {
         encode_emissive(cmd, hdr_a_, view, proj, eye, items, opt);
     }
 
+    mark("emissive");
     // Phase 4 (Full tier): half-res 2-spp stratified 1-bounce RTGI + RTAO with temporal accumulation,
     // replacing both GTAO and SSGI.
     const bool do_rt_gi = rt_active && rt_mode >= 3 && (do_ao || do_ssgi) && rt_ao_raw_ && rt_gi_raw_;
@@ -2330,6 +2344,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
         ++rt_frame_;
     }
 
+    mark("rt gi");
     // tier2's ambient occlusion: RTAO (Full tier) or half-resolution GTAO, then bilateral blur + smoke veil.
     SDL_GPUTexture* ao_tex = ctx_.white_texture();
     if (do_ao) {
@@ -2417,6 +2432,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
         ao_tex = ao_blur_;
     }
 
+    mark("ao");
     // tier3's indirect light: 1-bounce RTGI (Full tier) or screen-space SSGI, bilaterally denoised.
     SDL_GPUTexture* gi_tex = dummy_black_;
     if (do_ssgi) {
@@ -2464,6 +2480,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
         gi_tex = gi_blur_;
     }
 
+    mark("ssgi");
     SDL_GPUTexture* cur_hdr = hdr_a_;
     SDL_GPUTexture* alt_hdr = hdr_b_;
     auto swap_hdr = [&] { std::swap(cur_hdr, alt_hdr); };
@@ -2816,6 +2833,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
         } // end if (fluid_active_timer_ > 0.0f)
     }
 
+    mark("spray");
     // tier2's depth of field: five passes, four at half resolution and the composite at full size, with a signed circle
     // of confusion (CoC), each a mode of cinema_dof.frag (size_info.w): 0 prefilter and CoC, 3 and 4 the near CoC's
     // separable dilation, 1 the bokeh gather with a slight color fringe, 2 the composite onto cur_hdr.
@@ -2879,6 +2897,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
         }
     }
 
+    mark("dof");
     // tier2's motion blur: the largest velocity per 16x16 tile (horizontal, then vertical), the largest among each
     // tile's neighbors, then the gather. On-board cameras use a shorter shutter than replay cameras.
     if (do_mblur && alt_hdr && mblur_tile_h_ && mblur_tile_ && mblur_neigh_) {
@@ -2934,6 +2953,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
         swap_hdr();
     }
 
+    mark("motion blur");
     // Bloom: up to kBloomMips (7) downsampled mips (stopping at about 18 lines), fireflies compressed in the log
     // domain, then upsampled with a color weight per mip: the inner mips lean blue, the outer ones red.
     SDL_GPUTexture* bloom_tex = dummy_black_;
@@ -3009,6 +3029,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
         }
     }
 
+    mark("bloom");
     // Auto exposure: one 16x16 compute workgroup, no readback to the CPU. It blends the center-weighted metering of
     // the scene with a reference EV from the course's sun, ambient and sky light, so night stays dark and day stays
     // bright while tunnels adapt.
@@ -3038,6 +3059,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
         autoexp_bind = autoexp_tex_;
     }
 
+    mark("autoexposure");
     // The composite into dst_color: AO, SSGI, bloom and spray applied, then tone mapping (Rec.2020 and ICtCp).
     {
         const bool full = pw == cap_w && ph == cap_h;
@@ -3074,6 +3096,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
         SDL_DrawGPUPrimitives(p, 3, 1, 0, 0);
         SDL_EndGPURenderPass(p);
     }
+    mark("composite");
     return need_aux ? aux_depth_ : nullptr;
 }
 

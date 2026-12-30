@@ -1,5 +1,15 @@
 # Journal
 
+## 2026-12-30 — Night headlamp shadow rays shared beyond 40 m; per-pass GPU timing
+
+- `cinema_rt_shadow.comp` (Standard ray tracing): a car's two headlamps share one shadow ray for pixels 40 m or farther from the lamps; nearer pixels still trace both. Full quality unchanged.
+- `lamp_reaches` now uses the same beam limits as the headlamp cookie in `cinema_lighting.frag`, so no rays go where the lamp adds nothing. The two must be kept alike.
+- `GT3R_GPU_PASS_TIMING=<warm-up frames>` (`render/gpu_pass_timer.h`): logs ms per pass. It submits and waits on a fence at every pass, so it is for measuring only; off when unset.
+- Measured on Windows/Vulkan, RX 9070 XT, 1920x1080, 16 cars, Nurburgring at 22:00, headless: rt shadow 9.4 -> 5.8 ms, GPU wait 12.7 -> 8.65 ms.
+- Stills: 4179 of 2.07 M pixels differ by more than 4 levels from the old night still (identical builds: about 450); the sampled crop looks the same, residuals on distant treelines.
+- Ruled out: sharing the ray at every distance (two soft shadow wedges became one hard one); 25 m (0.5 ms more, over twice the changed pixels); MSVC link-time optimization (no gain).
+- Open: rain, other courses, moving cameras and Metal not looked at. Day races are CPU bound (about 6.5 ms: scene recording 2.4, sim 1.3, G-buffer recording 0.9, BVH update 0.4) and were not improved.
+
 ## 2026-12-29 — Night dimming before the lamps, trimmed headlamps, output dither (`claude/night-tuning`, uncommitted)
 
 - `CinemaPassOptions::night_dim` (in `sh_info.w`): takes that share of the unlit picture away before the dynamic lights; also skips the night boost of bright scenery texels. Default 0, no change.

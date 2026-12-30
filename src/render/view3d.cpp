@@ -1,4 +1,5 @@
 #include "render/view3d.h"
+#include "render/gpu_pass_timer.h"
 
 #include "base/file.h"
 #include "base/log.h"
@@ -1086,6 +1087,7 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
     if (opt.cinema.any()) {
         // The scene's commands are submitted first: the GPU draws them while CinemaPass's passes are recorded.
         ctx_.note_submit();
+        gpu_pass_timer().mark(ctx_.device(), cmd, "scene", ctx_.frame_serial()); // (submits only when timing)
         SDL_SubmitGPUCommandBuffer(cmd);
         cmd = SDL_AcquireGPUCommandBuffer(ctx_.device());
         if (!cmd) return;
