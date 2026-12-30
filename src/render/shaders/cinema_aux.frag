@@ -13,13 +13,14 @@ layout(location = 2) in vec2 v_uv;
 layout(location = 3) in vec4 v_prev_clip;
 layout(location = 4) in vec2 v_clip_info;
 layout(location = 5) in float v_color_a;
+layout(location = 6) in vec3 v_color_rgb;
 
 layout(set = 2, binding = 0) uniform sampler2D u_tex;
 
 layout(set = 3, binding = 0) uniform AuxFragUniforms {
     vec4 params;   // x: alpha reference (<= 0: off), y: roughness, z: material class (as o_vm.w), w: 1 = has prev_mvp
     vec4 view_up;  // xyz: world +Y in view space; w: on cars the clearcoat/metal mask, on scenery 1 = wet road
-    vec4 inv_res;  // xy: 1/w, 1/h; zw: 0
+    vec4 inv_res;  // xy: 1/w, 1/h; z: the vertex colour's factor on the albedo (0: not used); w: 0
     vec4 mat_diff; // rgb: diffuse tint (the car's paint); w: 1 = clearcoat mask from tex.a * v_color_a
 } u;
 
@@ -68,11 +69,11 @@ void main() {
     float metal_mask = u.view_up.w;
 
     // Car bodies with kFrameAlpha keep their reflectivity per pixel in tex.a * v_color_a. The GS's TEST.DATE
-    // (DATM 0) skips the reflection where the frame alpha is 0x80 (1.0), and alpha 0 reflects nothing, so both
-    // (below 0.10 or above 0.98) are matte: plastic, diffusers, vents, plates.
+    // (DATM 0) skips the reflection where the frame alpha is exactly 0x80 (255 here), and alpha 0 reflects
+    // nothing: both are matte (plastic, diffusers, vents, plates). 0x7F (253) is the glossiest paint.
     if (mat_class > 0.75 && mat_class < 1.5 && u.mat_diff.w > 0.5) {
         float gloss = clamp(tex.a * v_color_a, 0.0, 1.0);
-        if (gloss < 0.10 || gloss > 0.98) {
+        if (gloss < 0.10 || gloss > 0.996) {
             mat_class = 0.85; // a car's matte part
             roughness = 0.84;
             metal_mask = 0.0;
@@ -99,7 +100,12 @@ void main() {
         }
     }
 
-    vec3 surf_alb = clamp(tex.rgb * u.mat_diff.rgb, vec3(0.0), vec3(1.0));
+    // (the road's test above reads the texture alone) A course's colour and baked shading are largely in its vertex colours.
+    vec3 shade = u.inv_res.z > 0.0 ? v_color_rgb * u.inv_res.z : vec3(1.0);
+    // Only the lamps and relights read this colour. On the road, painted shadows (trees, bridges) are brought up to a
+    // least brightness, or a headlamp's beam would sink into them; their tint stays.
+    if (mat_class > 0.25 && mat_class < 0.65) shade *= max(1.0, 0.75 / max(dot(shade, vec3(0.2126, 0.7152, 0.0722)), 0.05));
+    vec3 surf_alb = clamp(tex.rgb * u.mat_diff.rgb * shade, vec3(0.0), vec3(1.0));
     // R10G10B10A2_UNORM: 4 bytes a pixel, half of RGBA16F.
     o_dn = vec4(n * 0.5 + 0.5, 1.0);
     o_vm = vec4(vel, roughness, mat_class);

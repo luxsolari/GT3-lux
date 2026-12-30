@@ -819,6 +819,15 @@ SDL_GPUGraphicsPipeline* GpuContext::create_pipeline(const PipelineKey& key) {
         b.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
         b.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
         break;
+    case BlendMode::Illuminate:
+        b.enable_blend = true;
+        b.src_color_blendfactor = SDL_GPU_BLENDFACTOR_DST_COLOR;
+        b.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+        b.color_blend_op = SDL_GPU_BLENDOP_ADD;
+        b.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
+        b.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+        b.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+        break;
     case BlendMode::MultiplyDest:
         b.enable_blend = true;
         b.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
@@ -1188,6 +1197,22 @@ PendingGpuWork& pending_gpu_work() {
 
 void note_gpu_submits(SDL_GPUDevice* device, u32 submits, u64 bytes) {
     if (pending_gpu_work().add(submits, bytes)) SDL_WaitForGPUIdle(device);
+}
+
+void GpuContext::release_unpresented_memory() {
+    const char* driver = gles() ? nullptr : driver_name();
+    if (!driver || std::strcmp(driver, "vulkan") != 0) return;
+    SDL_Window* window = SDL_GetRenderWindow(renderer_);
+    if (!window || !(SDL_GetWindowFlags(window) & SDL_WINDOW_HIDDEN)) return;
+
+    // With a window claimed, SDL 3.4's Vulkan backend frees empty allocations only on a submit
+    // that requested the swapchain. A hidden window marks the submit for cleanup but returns
+    // no texture, so there is nothing to draw and no wait for the display.
+    if (SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device_)) {
+        SDL_GPUTexture* unused = nullptr;
+        SDL_AcquireGPUSwapchainTexture(cmd, window, &unused, nullptr, nullptr);
+        SDL_SubmitGPUCommandBuffer(cmd);
+    }
 }
 
 void GpuContext::frame_presented() {

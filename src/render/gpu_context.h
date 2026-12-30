@@ -49,6 +49,7 @@ enum class BlendMode : u8 {
     MultiplyDest, // dst * src alpha
     DestAlphaAdd, // GS ALPHA 0x58: Cs * Ad + Cd (frame-buffer alpha as the weight)
     DestAlphaLerp, // GS ALPHA 0x54: (Cs - Cd) * Ad + Cd
+    Illuminate,    // Cs * Cd + Cd: a light on what is already drawn (headlamp beams)
 };
 // What a draw does to the frame-buffer alpha (GS semantics: a draw writes its source alpha,
 // unblended, unless FBMSK keeps it).
@@ -167,7 +168,7 @@ struct PipelineKey {
                (u64(alpha_coverage) << 42);
     }
 };
-// pack() keeps every field, in the values each takes (blend up to 5, stencil up to 6, cull, alpha and cover_alpha up to
+// pack() keeps every field, in the values each takes (blend up to 6, stencil up to 6, cull, alpha and cover_alpha up to
 // 2, offscreen up to 5): one added to the key needs its bits there too.
 static_assert(sizeof(PipelineKey) == 34, "PipelineKey has a new field: give it bits in pack()");
 
@@ -375,6 +376,9 @@ public:
     // only holder (true; it is then the caller's own, released with release_texture as before).
     // False when others hold it too: the caller needs a texture of its own.
     bool take_texture(SDL_GPUTexture* texture);
+
+    // For a windowless frame, after readback and before frame_presented().
+    void release_unpresented_memory();
 
     // After each presented frame: SDL has recycled the finished GPU work (see PendingGpuWork). With time_frames on, a
     // fence follows the frame's work.

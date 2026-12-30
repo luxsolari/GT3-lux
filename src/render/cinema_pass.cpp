@@ -151,6 +151,7 @@ struct RtShadowUBO {
     float light_dir[kMaxLights][4];
     float light_col[kMaxLights][4];
     uint32_t tlas_roots[4]; // x: car_tlas_root, y: shadow_tlas_root (~0u if empty)
+    uint32_t twin_mask[4];  // x, y: the lights that are a car's second headlamp (Full only)
 };
 
 struct RtReflectUBO {
@@ -1311,7 +1312,8 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
             fu.view_up[3] = metal_or_wet;
             fu.inv_res[0] = 1.0f / float(w_);
             fu.inv_res[1] = 1.0f / float(h_);
-            fu.inv_res[2] = 0.0f;
+            // (inv_res.z: the vertex colour's factor on the scenery's albedo; 0: the texture alone)
+            fu.inv_res[2] = !opt.cinema.albedo_vertex_color || is_car_vis ? 0.0f : (prim.flags & scene::kVertexColor2x) != 0 ? 255.0f / 128.0f : 1.0f;
             fu.inv_res[3] = 0.0f;
             if (is_car_vis && prim.material.valid && !(prim.flags & scene::kUnlit)) {
                 const float dmax = std::max({prim.material.diffuse[0], prim.material.diffuse[1], prim.material.diffuse[2]});
@@ -1399,6 +1401,26 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
     SDL_EndGPURenderPass(pass);
 }
 
+CarEmission car_emission(const DrawItem& item, const scene::Primitive& prim, bool rt_on) {
+    if ((prim.flags & (scene::kEnvironmentMap | scene::kDestAlphaAdd | scene::kGlass |
+                       scene::kDepthOnly | scene::kAlphaOnly | scene::kMultiplyDest)) || prim.env_kind != 0)
+        return {};
+
+    // Per-triangle reflections leave the body and rim glints as plain additive draws (#816).
+    // Only pre-lit effects like hot rotors can glow from their texture and vertex colors alone.
+    if (prim.flags & scene::kUnlit) {
+        if (item.cinema_class == 3 && (prim.flags & scene::kAdditive)) return {CarEmission::Glow};
+        return {};
+    }
+    const auto& m = prim.material;
+    if (!m.valid) return {};
+    const Vec3 rgb{m.emission[0] + m.lamp_emission[0] * item.lamp,
+                   m.emission[1] + m.lamp_emission[1] * item.lamp,
+                   m.emission[2] + m.lamp_emission[2] * item.lamp};
+    if (std::max({rgb.x, rgb.y, rgb.z}) <= (rt_on ? 0.25f : 0.45f)) return {};
+    return {CarEmission::Lamp, rgb};
+}
+
 void CinemaPass::encode_emissive(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* hdr_target, const Mat4& view,
                                  const Mat4& proj, const Vec3& eye, std::span<const DrawItem> items,
                                  const DrawOptions& opt) {
@@ -1456,20 +1478,9 @@ void CinemaPass::encode_emissive(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* hdr_
             int pushed_vert = -1; // is_add of the uniforms pushed for this mesh
             for (const scene::Primitive& prim : mesh.primitives) {
                 if (prim.index_count == 0) continue;
-                // Reflection, clearcoat, depth-only, alpha-only, and multiply passes are not emissive.
-                if ((prim.flags & (scene::kEnvironmentMap | scene::kDestAlphaAdd | scene::kGlass |
-                                   scene::kDepthOnly | scene::kAlphaOnly | scene::kMultiplyDest)) ||
-                    prim.env_kind != 0)
-                    continue;
-                // Additive glows (brake rotors, exhaust flames) come from accessory items (cinema_class 3), not bodies.
-                const bool is_add = (item.cinema_class == 3) && (prim.flags & scene::kAdditive) != 0;
-                float er = 0.0f, eg = 0.0f, eb = 0.0f;
-                if (!is_add && prim.material.valid && !(prim.flags & scene::kUnlit)) {
-                    er = prim.material.emission[0] + prim.material.lamp_emission[0] * item.lamp;
-                    eg = prim.material.emission[1] + prim.material.lamp_emission[1] * item.lamp;
-                    eb = prim.material.emission[2] + prim.material.lamp_emission[2] * item.lamp;
-                }
-                if (!is_add && std::max({er, eg, eb}) <= (rt_on ? 0.25f : 0.45f)) continue;
+                const CarEmission emission = car_emission(item, prim, rt_on);
+                if (emission.mode == CarEmission::None) continue;
+                const bool is_add = emission.mode == CarEmission::Glow;
 
                 begin_if_needed();
                 if (item.model != bound_model) {
@@ -1517,9 +1528,9 @@ void CinemaPass::encode_emissive(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* hdr_
                 fu.cam_pos[1] = eye.y;
                 fu.cam_pos[2] = eye.z;
                 fu.cam_pos[3] = is_add ? 1.0f : 0.0f;
-                fu.emission[0] = er;
-                fu.emission[1] = eg;
-                fu.emission[2] = eb;
+                fu.emission[0] = emission.rgb.x;
+                fu.emission[1] = emission.rgb.y;
+                fu.emission[2] = emission.rgb.z;
                 fu.emission[3] = (prim.flags & scene::kAlphaTest) ? (prim.alpha_ref >= 0.0f ? prim.alpha_ref : opt.alpha_ref) : -1.0f;
                 fu.params[0] = item.tint;
                 fu.params[1] = item.alpha;
@@ -1860,10 +1871,10 @@ void CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* src_color, SD
     const float p23 = proj.at(2, 3);
     const Mat4 inv_view = inverse(view);
 
-    const float sun_lum = 0.2126f * s2l(opt.light_diffuse[0]) + 0.7152f * s2l(opt.light_diffuse[1]) +
-                          0.0722f * s2l(opt.light_diffuse[2]);
-    const float amb_lum = 0.2126f * s2l(opt.light_ambient[0]) + 0.7152f * s2l(opt.light_ambient[1]) +
-                          0.0722f * s2l(opt.light_ambient[2]);
+    const float sun_lum = 0.2126f * s2l(opt.light_diffuse[0]) * ci.sun_scale[0] + 0.7152f * s2l(opt.light_diffuse[1]) * ci.sun_scale[1] +
+                          0.0722f * s2l(opt.light_diffuse[2]) * ci.sun_scale[2];
+    const float amb_lum = 0.2126f * s2l(opt.light_ambient[0]) * ci.sky_scale[0] + 0.7152f * s2l(opt.light_ambient[1]) * ci.sky_scale[1] +
+                          0.0722f * s2l(opt.light_ambient[2]) * ci.sky_scale[2];
     const float sun_ratio = sun_lum / std::max(sun_lum + amb_lum, 0.05f);
     const float sun_strength = ci.night_course ? 0.18f : std::clamp(sun_lum * 1.15f, 0.25f, 1.35f);
     const float shadow_strength = do_shadows
@@ -1962,17 +1973,17 @@ void CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* src_color, SD
         ru.sun_dir_world[1] = sun_w.y;
         ru.sun_dir_world[2] = sun_w.z;
         ru.sun_dir_world[3] = sun_strength;
-        ru.sun_color[0] = std::max(s2l(opt.light_diffuse[0]), 0.14f);
-        ru.sun_color[1] = std::max(s2l(opt.light_diffuse[1]), 0.12f);
-        ru.sun_color[2] = std::max(s2l(opt.light_diffuse[2]), 0.10f);
+        ru.sun_color[0] = std::max(s2l(opt.light_diffuse[0]), 0.14f) * ci.sun_scale[0];
+        ru.sun_color[1] = std::max(s2l(opt.light_diffuse[1]), 0.12f) * ci.sun_scale[1];
+        ru.sun_color[2] = std::max(s2l(opt.light_diffuse[2]), 0.10f) * ci.sun_scale[2];
         ru.sun_color[3] = ci.night_course ? 1.0f : 0.0f;
-        ru.sky_color[0] = s2l(opt.env_sky[0]);
-        ru.sky_color[1] = s2l(opt.env_sky[1]);
-        ru.sky_color[2] = s2l(opt.env_sky[2]);
+        ru.sky_color[0] = s2l(opt.env_sky[0]) * ci.sky_scale[0];
+        ru.sky_color[1] = s2l(opt.env_sky[1]) * ci.sky_scale[1];
+        ru.sky_color[2] = s2l(opt.env_sky[2]) * ci.sky_scale[2];
         ru.sky_color[3] = ci.wet_road ? 1.0f : 0.0f;
-        ru.horizon_color[0] = s2l(opt.env_ground[0]);
-        ru.horizon_color[1] = s2l(opt.env_ground[1]);
-        ru.horizon_color[2] = s2l(opt.env_ground[2]);
+        ru.horizon_color[0] = s2l(opt.env_ground[0]) * ci.sky_scale[0];
+        ru.horizon_color[1] = s2l(opt.env_ground[1]) * ci.sky_scale[1];
+        ru.horizon_color[2] = s2l(opt.env_ground[2]) * ci.sky_scale[2];
         ru.horizon_color[3] = half_input ? 1.0f : 0.0f;
         ru.extra[0] = float(pw);
         ru.extra[1] = float(ph);
@@ -2100,6 +2111,7 @@ void CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* src_color, SD
                         rsu.light_pos[i][0] = L.pos.x; rsu.light_pos[i][1] = L.pos.y; rsu.light_pos[i][2] = L.pos.z; rsu.light_pos[i][3] = L.range;
                         rsu.light_dir[i][0] = L.dir.x; rsu.light_dir[i][1] = L.dir.y; rsu.light_dir[i][2] = L.dir.z; rsu.light_dir[i][3] = L.cos_outer;
                         rsu.light_col[i][0] = L.rgb[0]; rsu.light_col[i][1] = L.rgb[1]; rsu.light_col[i][2] = L.rgb[2]; rsu.light_col[i][3] = L.cos_inner;
+                        if (L.twin && rt_full_res) rsu.twin_mask[i / 32] |= 1u << (i % 32);
                     }
                 }
                 rsu.extra[3] = float(nl_sh);
@@ -2239,7 +2251,7 @@ void CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* src_color, SD
         u.sh_info[0] = 1.0f / float(rt_active ? rt_shadow_w : hw);
         u.sh_info[1] = 1.0f / float(rt_active ? rt_shadow_h : hh);
         u.sh_info[2] = float(n_cars_occ);
-        u.sh_info[3] = 0.0f;
+        u.sh_info[3] = ci.night_dim;
         u.rt_info[0] = rt_active ? float(rt_mode) : 0.0f;
         u.rt_info[1] = 1.0f / float(rt_shadow_w);
         u.rt_info[2] = 1.0f / float(rt_shadow_h);
@@ -2268,16 +2280,16 @@ void CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* src_color, SD
         u.sun_dir_view[1] = sun_v.y;
         u.sun_dir_view[2] = sun_v.z;
         u.sun_dir_view[3] = ci.wet_road ? 1.0f : 0.0f;
-        u.sun_color[0] = std::max(s2l(opt.light_diffuse[0]), 0.14f);
-        u.sun_color[1] = std::max(s2l(opt.light_diffuse[1]), 0.12f);
-        u.sun_color[2] = std::max(s2l(opt.light_diffuse[2]), 0.10f);
+        u.sun_color[0] = std::max(s2l(opt.light_diffuse[0]), 0.14f) * ci.sun_scale[0];
+        u.sun_color[1] = std::max(s2l(opt.light_diffuse[1]), 0.12f) * ci.sun_scale[1];
+        u.sun_color[2] = std::max(s2l(opt.light_diffuse[2]), 0.10f) * ci.sun_scale[2];
         u.sun_color[3] = opt.env_cube ? 1.0f : 0.0f;
-        u.sky_color[0] = s2l(opt.env_sky[0]);
-        u.sky_color[1] = s2l(opt.env_sky[1]);
-        u.sky_color[2] = s2l(opt.env_sky[2]);
-        u.horizon_color[0] = s2l(opt.env_ground[0]);
-        u.horizon_color[1] = s2l(opt.env_ground[1]);
-        u.horizon_color[2] = s2l(opt.env_ground[2]);
+        u.sky_color[0] = s2l(opt.env_sky[0]) * ci.sky_scale[0];
+        u.sky_color[1] = s2l(opt.env_sky[1]) * ci.sky_scale[1];
+        u.sky_color[2] = s2l(opt.env_sky[2]) * ci.sky_scale[2];
+        u.horizon_color[0] = s2l(opt.env_ground[0]) * ci.sky_scale[0];
+        u.horizon_color[1] = s2l(opt.env_ground[1]) * ci.sky_scale[1];
+        u.horizon_color[2] = s2l(opt.env_ground[2]) * ci.sky_scale[2];
         u.horizon_color[3] = sun_softness;
         u.flags[0] = do_pbr ? 1.0f : 0.0f;
         u.flags[1] = sun_shadows ? 1.0f : 0.0f;
@@ -2803,16 +2815,16 @@ void CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* src_color, SD
         ru.sun_dir[0] = sun_w.x;
         ru.sun_dir[1] = sun_w.y;
         ru.sun_dir[2] = sun_w.z;
-        ru.sun_color[0] = std::max(s2l(opt.light_diffuse[0]), 0.14f) * sun_strength;
-        ru.sun_color[1] = std::max(s2l(opt.light_diffuse[1]), 0.12f) * sun_strength;
-        ru.sun_color[2] = std::max(s2l(opt.light_diffuse[2]), 0.10f) * sun_strength;
+        ru.sun_color[0] = std::max(s2l(opt.light_diffuse[0]), 0.14f) * ci.sun_scale[0] * sun_strength;
+        ru.sun_color[1] = std::max(s2l(opt.light_diffuse[1]), 0.12f) * ci.sun_scale[1] * sun_strength;
+        ru.sun_color[2] = std::max(s2l(opt.light_diffuse[2]), 0.10f) * ci.sun_scale[2] * sun_strength;
         ru.sun_color[3] = spray_time_;
-        ru.sky_color[0] = s2l(opt.env_sky[0]);
-        ru.sky_color[1] = s2l(opt.env_sky[1]);
-        ru.sky_color[2] = s2l(opt.env_sky[2]);
-        ru.horizon_col[0] = s2l(opt.env_ground[0]);
-        ru.horizon_col[1] = s2l(opt.env_ground[1]);
-        ru.horizon_col[2] = s2l(opt.env_ground[2]);
+        ru.sky_color[0] = s2l(opt.env_sky[0]) * ci.sky_scale[0];
+        ru.sky_color[1] = s2l(opt.env_sky[1]) * ci.sky_scale[1];
+        ru.sky_color[2] = s2l(opt.env_sky[2]) * ci.sky_scale[2];
+        ru.horizon_col[0] = s2l(opt.env_ground[0]) * ci.sky_scale[0];
+        ru.horizon_col[1] = s2l(opt.env_ground[1]) * ci.sky_scale[1];
+        ru.horizon_col[2] = s2l(opt.env_ground[2]) * ci.sky_scale[2];
         ru.horizon_col[3] = ci.night_course ? 1.0f : 0.0f;
 
         int nl = 0;
@@ -3160,7 +3172,7 @@ void CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* src_color, SD
     const bool do_autoexp = do_tonemap && ci.auto_exposure && pipe_autoexp_ && autoexp_tex_;
     if (do_autoexp) {
         const float sky_lum = 0.2126f * s2l(opt.env_sky[0]) + 0.7152f * s2l(opt.env_sky[1]) +
-                              0.0722f * s2l(opt.env_sky[2]);
+                              0.0722f * s2l(opt.env_sky[2]) * ci.sky_scale[2];
         const float expected_lum =
             std::clamp((0.55f * sun_lum + 0.85f * amb_lum + 0.20f * sky_lum) * 0.24f, 0.015f, 0.45f);
         const float ref_ev = std::log2(expected_lum);
@@ -3195,7 +3207,7 @@ void CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* src_color, SD
 
         // With an HDR source View3D skips post_grade, so its exposure (the grade of mid gray) is applied here.
         float hdr_exposure = 1.00f;
-        if (src_is_hdr && opt.post_grade.on) {
+        if (src_is_hdr && opt.post_grade.on && !opt.grade_after_cinema) {
             const auto mid = post_grade_pixel(opt.post_grade, 128, 128, 128);
             const float mid_out = (0.2126f * mid[0] + 0.7152f * mid[1] + 0.0722f * mid[2]) / 255.0f;
             const float ratio = s2l(std::max(mid_out, 0.1f)) / s2l(128.0f / 255.0f);

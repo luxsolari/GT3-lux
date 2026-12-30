@@ -17,12 +17,23 @@
 #include <span>
 #include <vector>
 
+namespace gt3r::scene {
+struct Primitive;
+}
+
 namespace gt3r::render {
 
 class GpuContext;
 class RtScene;
 struct DrawItem;
 struct DrawOptions;
+
+// What the HDR emissive pass adds over a car's normally shaded surface.
+struct CarEmission {
+    enum Mode { None, Lamp, Glow } mode = None;
+    Vec3 rgb{}; // Lamp only. Glow uses the texture and vertex colors.
+};
+CarEmission car_emission(const DrawItem& item, const scene::Primitive& prim, bool rt_on);
 
 struct CinemaLight {
     Vec3 pos;
@@ -32,6 +43,8 @@ struct CinemaLight {
     float rgb[3] = {1.0f, 1.0f, 1.0f}; // linear color times intensity
     float cos_inner = 0.90f;           // a spotlight's inner cone (cosine)
     bool volumetric = false;
+    // The second headlamp of a car, pushed right after its first: ray tracing Full casts one shadow ray for the two.
+    bool twin = false;
 };
 
 // A car in the spray's fluid grid: a moving box the air flows around, with a wake behind it.
@@ -118,6 +131,16 @@ struct CinemaOptions {
     // Scene metadata
     bool wet_road = false;
     bool night_course = false;
+    // Factors (linear light) on the sun's and on the sky's and ambient light this pass works with: a game whose
+    // time of day darkens the course's daytime values. 1: the course's own.
+    float sun_scale[3] = {1.0f, 1.0f, 1.0f};
+    float sky_scale[3] = {1.0f, 1.0f, 1.0f};
+    // The scenery's albedo takes its vertex colours (a day course's colour and shading), so lamps light what it looks
+    // like by day. Off for courses whose vertex colours hold their night lighting.
+    bool albedo_vertex_color = false;
+    // The share of the unlit picture's linear light taken away before the lamps add theirs (0 none, 1 black): for a
+    // game that darkens a day course to night. Also leaves the scenery's bright texels unboosted.
+    float night_dim = 0.0f;
     bool on_board = false; // an on-board camera: motion blur's shutter shorter and its streaks capped lower
     bool has_shadow_dir = false;
     Vec3 shadow_dir{0.4f, 0.8f, 0.4f}; // toward the sun, from the course's own shadows, so the cars' fall the same way

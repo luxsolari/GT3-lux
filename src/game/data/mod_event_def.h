@@ -7,6 +7,7 @@
 // a championship scores past GT3's own table).
 
 #include <array>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -63,8 +64,12 @@ struct ModEventRace {
     // The grid (ours: GT3's records have no field for it). 0: GT3's, the opponents drawn from the pool at random and lined up
     // by weight per power, the best on pole; 1: the pool's cars in its order from pole (repeating them past its end).
     int grid = 0;
-    // The player's place on the grid: 1 pole; 0 behind the opponents (GT3's).
+    // The player's place on the grid: 1 pole; 0 behind the opponents; -1 random (GT4 host extension).
     int place = 0;
+    // Host-generated entrants relative to the entering player's car: 0 listed pool, 1 same class,
+    // 2 same car. Persisted by the shared event format; implemented by GT4 Revisited's race setup.
+    int opponent_cars = 0;
+    bool qualifying = false; // GT4 host extension: Free Qualify first; its grid overrides place
 };
 
 // The entry limits and time limits a file sets, as the files write them, for every game that reads this format
@@ -104,6 +109,12 @@ struct ModEventDef {
 
     // [event]
     std::string title, description;
+    // The title and description in a language of the menus (title.<code>, description.<code>), by mod_event_language's
+    // code ("GB", "ES"); `title` and `description` serve the other languages (mod_event_title).
+    std::map<std::string, std::string> titles, descriptions;
+    // The difficulty label Gran Turismo 4 Revisited gives its rally tickets: "easy", "normal", "hard" or "" (none). This
+    // game shows none and keeps it in the file.
+    std::string level;
     std::string picture; // host path of the event's picture (PNG, 640x448 shown), "" = none
     std::string icon;    // host path of its strip icon on the league page (PNG, 51x27 shown), "" = the picture
     // The league page it is listed on, as the disc's race map links it ("r/beginner/beginner");

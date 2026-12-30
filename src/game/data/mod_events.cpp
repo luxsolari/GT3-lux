@@ -75,6 +75,7 @@ int keyword(const std::string& v, const char* const (&names)[N], const char* wha
 }
 
 const char* const kLicenses[] = {"none", "b", "a", "ib", "ia", "s", "r"};
+const char* const kLevels[] = {"", "easy", "normal", "hard"};
 const char* const kDrives[] = {"any", "ff", "fr", "4wd", "mr", "rr"};
 const char* const kAspirations[] = {"any", "na", "turbo"};
 const char* const kClasses[] = {"any", "race", "tuned", "stock"};
@@ -83,6 +84,7 @@ const char* const kStarts[] = {"league", "standing", "rolling"};
 const char* const kWears[] = {"league", "off", "on"};
 const char* const kCatchUps[] = {"league", "off", "on"};
 const char* const kGrids[] = {"drawn", "listed"};
+const char* const kOpponentCars[] = {"listed", "class", "model"};
 const char* const kTireRules[] = {"", "standard tires", "standard or sports tires", "dirt tires", "snow tires"};
 const char* const kCountryNames[] = {"", "Japan", "USA", "UK", "Italy", "France", "Germany", "Europe"};
 
@@ -217,6 +219,19 @@ std::optional<ModEventDef> parse_mod_event(std::string_view text, const std::str
     auto get = [&](const char* sec, const char* key) { return value_text(ini.get(sec, key).value_or("")); };
     d.title = get("event", "title");
     d.description = get("event", "description");
+    if (const IniDocument::Section* ev = ini.find("event"))
+        for (const auto& [key, raw] : ev->entries) {
+            const std::string k = to_lower(key);
+            const bool title = k.rfind("title.", 0) == 0;
+            if (!title && k.rfind("description.", 0) != 0) continue;
+            const std::string v = value_text(raw);
+            if (v.empty()) continue;
+            const std::string code(trim(std::string_view(key).substr(title ? 6 : 12)));
+            if (const std::string lang = mod_event_language(code); !lang.empty()) (title ? d.titles : d.descriptions)[lang] = v;
+            else if (warnings)
+                warnings->push_back("[event] " + key + ": unknown language '" + code + "' (JP, US, GB, FR, DE, IT, ES, PT, KR, CN, TW)");
+        }
+    d.level = kLevels[keyword(get("event", "level"), kLevels, "level", "[event] level", warnings)];
     d.picture = get("event", "picture");
     d.icon = get("event", "icon");
     d.league = get("event", "league");
@@ -324,15 +339,21 @@ std::optional<ModEventDef> parse_mod_event(std::string_view text, const std::str
         }
         r.opponents = parse_lineup(get(sec.c_str(), "opponents"));
         if (const std::optional<long> cars = integer(get(sec.c_str(), "cars"))) r.cars = int(std::clamp<long>(*cars, 0, ModEventDef::kMaxOpponents));
+        r.opponent_cars = keyword(get(sec.c_str(), "opponent_cars"), kOpponentCars, "opponents' cars", "[" + sec + "] opponent_cars", warnings);
         r.skill = keyword(get(sec.c_str(), "skill"), kSkills, "skill", "[" + sec + "] skill", warnings) - 1;
         r.start = keyword(get(sec.c_str(), "start"), kStarts, "start", "[" + sec + "] start", warnings) - 1;
         r.wear = keyword(get(sec.c_str(), "tire_wear"), kWears, "tire wear", "[" + sec + "] tire_wear", warnings) - 1;
         r.catch_up = keyword(get(sec.c_str(), "catch_up"), kCatchUps, "catch-up", "[" + sec + "] catch_up", warnings) - 1;
         r.grid = keyword(get(sec.c_str(), "grid"), kGrids, "grid", "[" + sec + "] grid", warnings);
+        const std::string qualifying = to_lower(get(sec.c_str(), "qualifying"));
+        r.qualifying = qualifying == "on" || qualifying == "true" || qualifying == "1";
         if (const std::string place = get(sec.c_str(), "place"); !place.empty() && to_lower(place) != "last") {
-            const std::optional<long> n = integer(place);
-            if (n && *n >= 1) r.place = int(std::min<long>(*n, ModEventDef::kMaxOpponents + 1));
-            else if (warnings) warnings->push_back("[" + sec + "] place: last or a place from 1 (pole), not '" + place + "'");
+            if (to_lower(place) == "random") r.place = -1;
+            else {
+                const std::optional<long> n = integer(place);
+                if (n && *n >= 1) r.place = int(std::min<long>(*n, ModEventDef::kMaxOpponents + 1));
+                else if (warnings) warnings->push_back("[" + sec + "] place: last, random or a place from 1 (pole), not '" + place + "'");
+            }
         }
         if (const int minutes = number(sec, "time_limit", 1, kModEventMaxTimeLimit, 1)) {
             if (r.section) {
@@ -375,6 +396,11 @@ std::string format_mod_event(const ModEventDef& d) {
     IniDocument ini;
     ini.set("event", "title", d.title);
     if (!d.description.empty()) ini.set("event", "description", d.description);
+    for (const auto& [lang, t] : d.titles)
+        if (!t.empty()) ini.set("event", "title." + lang, t);
+    for (const auto& [lang, t] : d.descriptions)
+        if (!t.empty()) ini.set("event", "description." + lang, t);
+    if (!d.level.empty()) ini.set("event", "level", d.level);
     if (!d.picture.empty()) ini.set("event", "picture", d.picture);
     if (!d.icon.empty()) ini.set("event", "icon", d.icon);
     if (!d.league.empty()) ini.set("event", "league", d.league);
@@ -433,7 +459,10 @@ std::string format_mod_event(const ModEventDef& d) {
         if (r.catch_up >= 0) ini.set(sec, "catch_up", kCatchUps[std::clamp(r.catch_up, -1, 1) + 1]);
         if (r.grid > 0) ini.set(sec, "grid", kGrids[std::clamp(r.grid, 0, 1)]);
         if (r.place > 0) ini.set(sec, "place", std::to_string(r.place));
+        else if (r.place == -1) ini.set(sec, "place", "random");
+        if (r.qualifying) ini.set(sec, "qualifying", "on");
         if (r.cars >= 0) ini.set(sec, "cars", std::to_string(r.cars));
+        if (r.opponent_cars > 0) ini.set(sec, "opponent_cars", kOpponentCars[std::clamp(r.opponent_cars, 0, 2)]);
         if (!r.opponents.empty() && !d.championship) ini.set(sec, "opponents", format_lineup(r.opponents));
     }
     for (const ModEventTune& t : d.tunes) {
@@ -444,6 +473,28 @@ std::string format_mod_event(const ModEventDef& d) {
         ini.set(sec, "parts", parts);
     }
     return ini.serialize();
+}
+
+std::string mod_event_language(std::string_view code) {
+    static constexpr const char* kCodes[][2] = {{"JP", "JP"}, {"US", "US"}, {"GB", "GB"}, {"BR", "GB"}, {"FR", "FR"}, {"DE", "DE"},
+                                                {"GR", "DE"}, {"IT", "IT"}, {"ES", "ES"}, {"SP", "ES"}, {"PT", "PT"}, {"KR", "KR"},
+                                                {"CN", "CN"}, {"TW", "TW"}};
+    std::string c(trim(code));
+    for (char& ch : c) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+    for (const auto& [file, lang] : kCodes)
+        if (c == file) return lang;
+    return {};
+}
+
+const std::string& mod_event_text(const std::map<std::string, std::string>& localized, const std::string& fallback,
+                                  std::string_view language) {
+    if (localized.empty()) return fallback;
+    const std::string lang = mod_event_language(language);
+    if (lang.empty()) return fallback;
+    if (const auto t = localized.find(lang); t != localized.end()) return t->second;
+    if (lang == "GB" || lang == "US")
+        if (const auto t = localized.find(lang == "GB" ? "US" : "GB"); t != localized.end()) return t->second;
+    return fallback;
 }
 
 std::string mod_event_series(const std::string& mod, const std::string& id) {
@@ -479,6 +530,11 @@ bool add_mod_event(CarDatabase& db, const ModEventDef& def, std::string* error, 
     ModEvent ev;
     ev.def = def;
     ev.series = mod_event_series(def.mod, def.id);
+    // Another file's codes stay its own (a save's results and a replay keep them).
+    for (const ModEvent& x : db.mod_events())
+        if (x.series == ev.series && !x.def.file.empty() && !def.file.empty() && x.def.file != def.file)
+            return fail("its race codes (" + ev.series + ") are those of " + x.def.file + " already: rename one of the files");
+    if (!def.level.empty()) warn("[event] level: this game shows no difficulty level (kept in the file)");
     // The tunes: variant records of their cars with their parts, as the disc's opponents are.
     std::map<std::string, std::string> tuned; // "tune:<name>" -> its variant's label
     for (const ModEventTune& t : ev.def.tunes) {

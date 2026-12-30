@@ -23,7 +23,7 @@ const int kMaxLights = 48;
 layout(set = 3, binding = 0) uniform LightingUBO {
     mat4 inv_view;
     mat4 proj;
-    vec4 sh_info;       // xy: inv half-res shadow texel size (1/hw, 1/hh), z: car_occ count, w: unused
+    vec4 sh_info;       // xy: inv half-res shadow texel size (1/hw, 1/hh), z: car_occ count, w: night_dim (0 = none)
     vec4 proj_info;     // x: tan_x, y: tan_y, z: sun_strength, w: shadow_strength
     vec4 sun_dir_world; // xyz: normalized toward sun (world), w: night_factor (0=day, 1=night)
     vec4 sun_dir_view;  // xyz: normalized toward sun (view), w: wet_road (0 or 1)
@@ -172,9 +172,9 @@ float eval_headlight_cookie(vec3 neg_L, vec3 bdir) {
     if (fwd <= 0.45) return 0.0;
     vec3 right = normalize(cross(bdir, vec3(0.0, 1.0, 0.0)));
     vec3 up = cross(right, bdir);
-    // Project onto virtual ~44 deg half-angle beam plane (tan(44 deg) ~ 0.96).
-    vec2 ndc = vec2(dot(neg_L, right), dot(neg_L, up)) / (fwd * 0.96);
-    float edge = smoothstep(1.0, 0.72, max(abs(ndc.x), abs(ndc.y)));
+    // Project onto a virtual beam plane: about 49 degrees to each side, 44 up and down.
+    vec2 ndc = vec2(dot(neg_L, right) / 1.15, dot(neg_L, up) / 0.96) / fwd;
+    float edge = smoothstep(1.0, 0.45, max(abs(ndc.x), abs(ndc.y)));
     if (edge <= 0.001) return 0.0;
 
     // A wide, flat throw that reaches the barriers and walls 15-40 m ahead (the cars ahead throw sharp silhouettes on
@@ -305,7 +305,8 @@ void main() {
 
     // At night, the bright cores of streetlamps and neon signs in the scenery and sky (class < 0.25) lifted above 1.
     // Not cars (cinema_emissive lights their lamps) and not the road.
-    if (u.flags.x > 0.5 && u.sun_dir_world.w > 0.5 && vm.w < 0.25) {
+    // Not where a day course is darkened to night (night_dim): its bright texels are painted walls and signs, not lamps.
+    if (u.flags.x > 0.5 && u.sun_dir_world.w > 0.5 && u.sh_info.w <= 0.0 && vm.w < 0.25) {
         float mx = max(max(base_raw.r, base_raw.g), base_raw.b);
         if (mx > 0.68) {
             float core = smoothstep(0.68, 1.0, mx);
@@ -345,7 +346,8 @@ void main() {
 
     // With ray tracing on (rt_info.x >= 0.5) the materials take their ray-traced tuning; off, the pass is as without it.
     bool rt_on = u.rt_info.x >= 0.5;
-    vec3 albedo = max(srgb_to_lin(alb_tex.rgb), vec3(rt_on ? 0.008 : 0.03));
+    // (a floor just above black: a higher one turns asphalt, foliage and shaded walls one flat grey under lamps)
+    vec3 albedo = max(srgb_to_lin(alb_tex.rgb), vec3(0.002));
     bool is_road      = (mat_class > 0.25 && mat_class < 0.65);
     bool is_car_matte = (mat_class >= 0.65 && mat_class < 0.95);
     bool is_car_paint = (mat_class >= 0.95 && mat_class < 1.5);
@@ -467,16 +469,11 @@ void main() {
                 has_refl = has_refl || (rt_hit_w > 0.001);
             }
             if (has_refl) {
-                float fres = do_rt_refl ? (0.06 + 0.94 * pow(1.0 - ndv, 3.8))
-                                        : (0.03 + 0.97 * pow(1.0 - ndv, 5.0));
-                float rt_boost = do_rt_refl ? 2.45 : 1.0;
-                float env_gain = rt_on ? ((u.sun_dir_world.w > 0.5) ? (0.28 * alb_tex.a + 0.08) : (0.17 * alb_tex.a + 0.04)) * rt_boost
-                                       : ((u.sun_dir_world.w > 0.5) ? (0.24 * alb_tex.a + 0.06) : (0.14 * alb_tex.a + 0.03));
-                // The model's own reflection a little weaker where traced reflections replace it, so the paint stays deep.
-                if (do_rt_refl && rt_hit_w > 0.01) {
-                    hdr *= mix(1.0, 0.72, clamp(rt_hit_w * fres * coat_w * 1.4, 0.0, 0.45));
-                }
-                hdr += env_col * fres * env_gain * mix(0.65, 1.0, sun_vis);
+                // A clear coat over the paint (IOR 1.5): it reflects a few percent head-on and nearly everything at a
+                // glancing angle, by day as by night, and what it reflects does not reach the paint beneath.
+                float fres = (0.04 + 0.96 * pow(1.0 - ndv, 5.0)) * coat_w;
+                hdr *= 1.0 - fres;
+                hdr += env_col * fres * mix(0.65, 1.0, sun_vis);
             }
         } else if (is_car_glass) {
             vec3 spec_glass = cook_torrance_spec(N_world, V_world, sun_w, rt_on ? 0.08 : 0.09, vec3(rt_on ? 0.04 : 0.055));
@@ -485,15 +482,14 @@ void main() {
             float g_knee = rt_on ? 1.8 : 2.0;
             if (g_lum > g_knee) g_rad *= (g_knee + (rt_on ? 1.1 : 1.2) * log2(1.0 + (g_lum - g_knee) * 0.35)) / max(g_lum, 1e-5);
             hdr += g_rad;
+            // A window: two faces of glass reflect about 8 % head-on, the sky and the surroundings where no ray hit.
+            vec3 refl = u.sun_color.w > 0.5 ? srgb_to_lin(texture(u_env, reflect(-V_world, N_world)).rgb) : vec3(0.0);
             if (do_rt_refl) {
                 vec4 rtr = sample_rt_refl_bilat(v_uv, depth, N_view);
-                // True dielectric Schlick Fresnel (F0 = 0.04, pow5) with dark-tinted glass contrast so windows
-                // stay deep glossy black instead of frosted milky grey, reflecting crisp bright lights & neon.
-                float fres = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
-                float rl = dot(rtr.rgb, vec3(0.2126, 0.7152, 0.0722));
-                vec3 crisp_r = rtr.rgb * smoothstep(0.06, 0.38, rl);
-                hdr += crisp_r * clamp(rtr.a, 0.0, 1.0) * fres * 0.48;
+                refl = mix(refl, rtr.rgb, clamp(rtr.a, 0.0, 1.0));
             }
+            float g_fres = 0.08 + 0.92 * pow(1.0 - ndv, 5.0);
+            hdr = hdr * (1.0 - g_fres) + refl * g_fres;
         } else if (is_road) {
             vec3 spec_road = cook_torrance_spec(N_world, V_world, sun_w, rough, vec3(0.035));
             float road_gain = u.sun_dir_view.w > 0.5 ? 0.50 : 0.24;
@@ -506,6 +502,10 @@ void main() {
             }
         }
     }
+
+    // The unlit picture taken down before the lamps add their light, so a day course darkened to night is dark where
+    // no lamp reaches and the lamps keep their strength. Sky pixels have returned above.
+    hdr *= 1.0 - clamp(u.sh_info.w, 0.0, 1.0);
 
     // 4. Up to 48 point and spot lights (those in this pixel's tile):
     //    - car paint: clearcoat over a colored metallic base
@@ -522,11 +522,29 @@ void main() {
         vec3 dyn_spec = vec3(0.0);
         vec3 diff_albedo = is_car_glass ? vec3(do_rt_light_sh ? 0.04 : 0.03)
                          : is_car_paint ? (albedo * (do_rt_light_sh ? 0.48 : 0.42))
-                         : do_rt_light_sh ? mix(albedo, clamp(base_lin * 1.8, vec3(0.015), vec3(0.75)), 0.35)
-                                          : mix(albedo, clamp(base_lin * 1.8, vec3(0.04), vec3(0.85)), 0.35);
+                         : albedo; // the surface's own colour, not the already darkened picture
         vec3 f0_car_base = mix(vec3(0.04), albedo, do_rt_light_sh ? 0.65 : 0.72);
         float coat_w = clamp(alb_tex.a, 0.18, 1.0);
         float max_alb = max(max(albedo.r, albedo.g), albedo.b);
+        // Relief for the lamps' light only: the albedo's brightness read as height (dark joints sunk), tilting the normal.
+        // Headlamps sit by the eye and light a flat polygon head on, and these courses have no normal maps. Faded out with
+        // distance, where the texels are finer than the pixels and it would shimmer.
+        vec3 N_relief = N_world;
+        float relief_fade = is_car ? 0.0 : 1.0 - smoothstep(20.0, 45.0, depth);
+        if (relief_fade > 0.0) {
+            const vec3 kLum = vec3(0.2126, 0.7152, 0.0722);
+            vec2 px = 1.5 / vec2(textureSize(u_alb, 0));
+            float hl = sqrt(dot(srgb_to_lin(texture(u_alb, v_uv - vec2(px.x, 0.0)).rgb), kLum));
+            float hr = sqrt(dot(srgb_to_lin(texture(u_alb, v_uv + vec2(px.x, 0.0)).rgb), kLum));
+            float ht = sqrt(dot(srgb_to_lin(texture(u_alb, v_uv - vec2(0.0, px.y)).rgb), kLum));
+            float hb = sqrt(dot(srgb_to_lin(texture(u_alb, v_uv + vec2(0.0, px.y)).rgb), kLum));
+            // The screen's right and up laid into the surface.
+            vec3 cam_r = u.inv_view[0].xyz, cam_u = u.inv_view[1].xyz;
+            vec3 tr = normalize(cam_r - N_world * dot(cam_r, N_world));
+            vec3 tu = normalize(cam_u - N_world * dot(cam_u, N_world));
+            vec2 slope = clamp(vec2(hr - hl, ht - hb) * 6.0, vec2(-1.2), vec2(1.2)) * relief_fade;
+            N_relief = normalize(N_world - tr * slope.x - tu * slope.y);
+        }
 
         uvec2 rt_vis_uniform = uvec2(0xFFFFFFFFu);
         uvec2 rt_vis_masks[9];
@@ -558,9 +576,10 @@ void main() {
             float ndl = max(dot(N_world, L), 0.0);
             float cos_outer = u.light_dir[i].w;
             bool is_headlight = (cos_outer > 0.4);
-            // Aggregate asphalt micro-roughness catches grazing headlights 40-55 m downrange even at L.y ~ 0.03.
-            float ndl_eff = (is_road && is_headlight && do_rt_light_sh)
-                ? max(ndl, 0.24 * smoothstep(-0.02, 0.06, L.y))
+            // Aggregate asphalt micro-roughness catches headlights far downrange. The lamp's height is taken above the
+            // road's own plane (N.L), not world up, so road rising ahead is still lit.
+            float ndl_eff = (is_road && is_headlight)
+                ? max(ndl, 0.55 * smoothstep(-0.02, 0.012, dot(N_world, L)))
                 : ndl;
             if (ndl_eff <= 0.0) continue;
 
@@ -570,7 +589,7 @@ void main() {
             float spot_mult = 1.0;
             if (cos_outer > -1.5) {
                 vec3 bdir = normalize(u.light_dir[i].xyz);
-                if (is_headlight && do_rt_light_sh) {
+                if (is_headlight) {
                     float cookie = eval_headlight_cookie(-L, bdir);
                     if (cookie <= 0.002) continue;
                     // Grazing asphalt needs higher boost than vertical walls & cars (where N.L ~ 1).
@@ -580,11 +599,6 @@ void main() {
                     float cos_ang = dot(-L, bdir);
                     float spot = smoothstep(cos_outer, u.light_col[i].w, cos_ang);
                     if (spot <= 0.001) continue;
-                    if (is_headlight) {
-                        float up_excess = (-L.y) - bdir.y;
-                        spot *= (1.0 - smoothstep(0.08, 0.34, up_excess));
-                        if (spot <= 0.001) continue;
-                    }
                     spot_mult = spot;
                 }
             } else if (do_rt_light_sh && u.sun_dir_world.w > 0.5) {
@@ -592,15 +606,12 @@ void main() {
                 spot_mult = 1.05;
             }
 
-            // Realistic racing headlight throw when RT shadows are active: reaches 50 m downrange & walls without
-            // over-exposing close car bumpers into chalk white; classic curve when RT is off.
-            float att_diff = (is_headlight && do_rt_light_sh)
-                ? ((win * win) / (0.14 * d2 + 1.25 * d + 15.0))
-                : ((win * win) / (d2 + (is_headlight ? 3.2 : 1.5)));
-            float att_spec = is_headlight
-                ? (do_rt_light_sh ? min((win * win) / (0.30 * d2 + 0.95 * d + 6.5), 0.75)
-                                  : min((win * win) / (d2 + 0.55), 2.2))
-                : att_diff;
+            // The headlamps' throw, the same with and without ray tracing: well past 50 m downrange without
+            // over-exposing close car bumpers into chalk white.
+            float att_diff = is_headlight
+                ? (win * win) / (0.01 * d2 + 0.8 * d + 20.0) // (flat enough to throw far down the road from a bumper-high lamp)
+                : (win * win) / (d2 + 1.5); // (a lamp's throw, not a bulb's)
+            float att_spec = is_headlight ? min((win * win) / (0.30 * d2 + 0.95 * d + 6.5), 0.75) : att_diff;
 
             // Headlight/spotlight occlusion: triangle-accurate RT visibility when enabled, else car bounding spheres.
             float occ = 1.0;
@@ -645,7 +656,8 @@ void main() {
             // The lamp's radius (m): headlights 0.14, other spots 0.10, point lights (streetlamps) 0.28.
             float light_r = is_headlight ? 0.14 : ((cos_outer > -1.5) ? 0.10 : 0.28);
 
-            vec3 diff = diff_albedo * (ndl_eff / kPi);
+            float relief = relief_fade > 0.0 ? clamp((dot(N_relief, L) + 0.25) / (max(dot(N_world, L), 0.0) + 0.25), 0.35, 1.9) : 1.0;
+            vec3 diff = diff_albedo * (ndl_eff * relief / kPi);
             if (is_car_paint) {
                 vec3 F_coat;
                 vec3 s_coat = cook_torrance_spec_area(N_world, V_world, L, do_rt_light_sh ? 0.065 : 0.055, vec3(0.045), light_r, d, F_coat) * coat_w;
@@ -662,11 +674,11 @@ void main() {
                 if (!do_rt_light_sh) dyn_diff += diff * rad_diff;
                 dyn_spec += s_glass * (do_rt_light_sh ? 0.65 : 1.15) * rad_spec;
             } else if (is_road) {
-                float road_spec_w = do_rt_light_sh ? (u.sun_dir_view.w > 0.5 ? 1.25 : 0.38) : (u.sun_dir_view.w > 0.5 ? 1.35 : 0.40);
+                float road_spec_w = u.sun_dir_view.w > 0.5 ? 1.25 : 0.38;
                 vec3 unused_F;
                 vec3 s_road = cook_torrance_spec_area(N_world, V_world, L, rough, vec3(0.035), light_r, d, unused_F);
                 // Subtle lane-paint retroreflectivity only at mid-to-far range so close tarmac never blooms.
-                float retro = (is_headlight && do_rt_light_sh)
+                float retro = is_headlight
                     ? (pow(max(dot(V_world, L), 0.0), 18.0) * smoothstep(0.28, 0.68, max_alb) * smoothstep(8.0, 18.0, d) * 0.35)
                     : 0.0;
                 dyn_diff += (diff + albedo * retro * ndl_eff) * rad_diff;
@@ -675,7 +687,7 @@ void main() {
                 // Matte: car trim/tires/wheels and trackside concrete barriers, walls, and distance boards.
                 vec3 s_matte = cook_torrance_spec(N_world, V_world, L, max(rough, do_rt_light_sh ? 0.68 : 0.65), vec3(do_rt_light_sh ? 0.022 : 0.025));
                 // Subtle distance-sign retroreflectivity only at >= 14 m on non-car surfaces so close walls never wash out.
-                float retro = (!is_car && is_headlight && do_rt_light_sh)
+                float retro = (!is_car && is_headlight)
                     ? (pow(max(dot(V_world, L), 0.0), 20.0) * smoothstep(0.35, 0.78, max_alb) * smoothstep(12.0, 24.0, d) * 0.30)
                     : 0.0;
                 dyn_diff += (diff + albedo * retro * ndl_eff) * rad_diff;

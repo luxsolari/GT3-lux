@@ -177,5 +177,12 @@ void main() {
         hdr = min(tonemap_curve_v2(fb), vec3(kTonePaperWhite)) * (1.0 / kTonePaperWhite);
     }
 
-    o_color = vec4(lin_to_srgb(hdr), 1.0);
+    // A dither of one 8-bit step each way (the difference of two hashes of the pixel: none on average), so a smooth
+    // gradient, a dark sky above all, does not break into bands in the 8-bit target and the grade after it.
+    uvec2 q = uvec2(gl_FragCoord.xy);
+    uint n = (q.x * 1597334673u) ^ (q.y * 3812015801u);
+    n = (n ^ (n >> 16u)) * 2246822519u;
+    n ^= n >> 13u;
+    float dither = (float(n & 0xFFFFu) - float(n >> 16u)) / 65535.0;
+    o_color = vec4(clamp(lin_to_srgb(hdr) + dither / 255.0, 0.0, 1.0), 1.0);
 }

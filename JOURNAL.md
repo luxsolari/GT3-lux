@@ -1,0 +1,97 @@
+# Journal
+
+## 2026-12-29 — Night dimming before the lamps, trimmed headlamps, output dither (`claude/night-tuning`, uncommitted)
+
+- `CinemaPassOptions::night_dim` (in `sh_info.w`): takes that share of the unlit picture away before the dynamic lights; also skips the night boost of bright scenery texels. Default 0, no change.
+- Headlamps: cookie half-width 1.35 -> 1.15, gain 8.25/7.5 -> 7.0/6.4, night range 220 -> 180 m.
+- `cinema_composite.frag`: +/- one step dither before the 8-bit write (every full-lighting picture, day too).
+- Headers regenerated on Windows with glslang 16.6.0, spirv-cross and spirv-opt `vulkan-sdk-1.4.363.0`; unedited sources reproduced exactly first. Metal not built.
+
+## 2026-12-29 — Headlamp curves no longer depend on ray tracing; road floor follows the road plane (`gt4r-sky-tint`)
+
+- `cinema_lighting.frag`: headlamp cookie, falloff, road floor and road specular are the former ray-traced ones in every mode; the floor uses `dot(N_world, L)` instead of `L.y`, which had left road rising ahead dark. Headers regenerated with the pinned spirv-cross.
+- Affects this engine's own game too with ray tracing off (its lamps keep their gain and get the longer curve); not built or looked at.
+- Occlusion with tracing off: the existing car spheres, six at most.
+- Verified only through GT4 Apex-Spec on Metal. Vulkan not run.
+
+## 2026-12-28 — Night headlamp gain 16.5/15 -> 8.25/7.5 (`gt4r-sky-tint`, uncommitted)
+
+- `add_car_lights`: ray traced and not. Wet-road daytime gain (4.5) and range unchanged. Judged on scripted stills at the user's window; not driven.
+
+## 2026-12-28 — Road albedo lifted out of painted shadows (`gt4r-sky-tint`, uncommitted)
+
+- `cinema_aux.frag`: for the road class, vertex shading is scaled up to at least 0.75 luminance in the albedo the lamps and relights read; hue kept. Affects every course, night courses included.
+- Verified on the parent's stills: matches the trial at three shaded turns pixel for pixel; a daytime still is unchanged. Not timed, not driven, Vulkan not run.
+
+## 2026-12-28 — Road floor raised for ray-traced headlamps (`gt4r-sky-tint`, uncommitted)
+
+- `cinema_lighting.frag`: road `ndl_eff` floor under ray tracing 0.24 -> 0.55, its `smoothstep` upper edge 0.06 -> 0.012. Ray tracing off unchanged.
+- Verified on the parent's stills: full matches the chosen trial pixel for pixel, RT off matches the build before. Not timed, not driven, Vulkan not run.
+
+## 2026-12-28 — Ray tracing Full: one headlamp shadow ray per car (`gt4r-sky-tint`, uncommitted)
+
+- `CinemaLight::twin` marks each car's second beam (`cinema_scene.cpp`); `cinema_pass.cpp` passes a `twin_mask` in Full only; `cinema_rt_shadow.comp` casts one ray to the pair's midpoint when either beam reaches the pixel (`lamp_reaches`). Standard and Shadows still trace per lamp. A pair split across bit 31/32 or the 48 cap is traced per lamp.
+- Measured (parent's device test, M4 Max, 1728x972, Nurburgring 22:00, 6 cars, 3 runs each): GPU average 24.8-25.0 -> 14.8-14.9 ms, p99 31.1-31.6 -> 18.1-18.5 ms.
+- Four stills before/after: 830-990 pixels of 3.7M differ by more than 4% (two identical builds differ by ~440). Not checked: motion, rain, other courses, split screen, Vulkan.
+
+## 2026-12-28 — Longer headlamp throw (branch `gt4r-sky-tint`, uncommitted)
+
+- Night headlamp range 130 -> 220 m (`cinema_scene.cpp`); ray-traced diffuse falloff `0.03 d^2` -> `0.01 d^2` (`cinema_lighting.frag`). Affects every night race.
+- Tools: Homebrew glslang 16.7.0 and spirv-tools 1.4.370.0; spirv-cross must be `vulkan-sdk-1.4.363.0` (built from the parent's `build/_deps/spirv_cross-src` with `SPIRV_CROSS_CLI=ON`). Homebrew's 1.4.370.0 changes `size_t` to `uint` in 16 headers. With the pinned one all headers reproduced exactly before editing.
+- Verified: parent build and stills. `gt3r_tests` not run; Vulkan SPIR-V regenerated but not run.
+
+## 2026-12-26 — Gloss paint was classed matte (branch `gt4r-sky-tint`)
+
+- `cinema_aux.frag`: a car pixel on the frame alpha is matte only at exactly full alpha (> 0.996), not above 0.98. Gloss paint stores GS 0x7F (253/255 = 0.992); only 0x80 (255) skips the reflection.
+- Found by false-colour stills and a temporary log of each car draw's alpha range: 88 draws had texture alpha 253..253, 363 had 255..255.
+- Verified: stills with and without ray tracing, chase and cockpit, Nürburgring 12:00, 17:00, 19:12, 22:00 and Hong Kong; `gt3r_tests` without a disc 0 failures, 373 skipped. Frame rate and shimmer in motion unchecked. Alpha values read in one race only.
+
+## 2026-12-26 — Clear coat and glass reflections (branch `gt4r-sky-tint`)
+
+- `cinema_lighting.frag`: car paint and windows reflect by one Schlick law (F0 0.04 paint, 0.08 window), the reflected share taken from what is beneath; no separate day, night or ray-traced gains. Windows also show the reflection cube where no ray hit.
+- Verified: stills with and without ray tracing; rear window at noon 13,23,31 -> 19,29,38; `gt3r_tests` without a disc 0 failures, 373 skipped. Frame rate unmeasured.
+
+## 2026-12-26 — Lighting for a day/night cycle (branch `gt4r-sky-tint`)
+
+- `CinemaSettings`: `sun_scale`, `sky_scale`, `albedo_vertex_color` (scenery albedo takes vertex colours).
+- `cinema_lighting.frag`: albedo floor near black (0.03 turned dark surfaces one grey), lamps light the albedo and not a blend with the darkened picture, surface relief from albedo, wider headlamp pattern, flatter distance falloff on both lamp paths.
+- `cinema_scene.cpp`: headlamps reach 130 m, dip less without ray tracing, wider cone. Affects every night race.
+- Verified: `gt3r_tests` without a disc, 0 failures, 373 skipped; GT4R disc suite and stills. Frame rate unmeasured.
+
+## 2026-12-25 — `DrawItem::color_tint` (branch `gt4r-sky-tint`, uncommitted)
+
+- `BlendMode::Illuminate` / `kIlluminate`: Cs * Cd + Cd, a light on what is drawn.
+- `DrawOptions::lights`: a ScreenBatch drawn over the graded picture, under the vignette.
+- `DrawOptions::grade_after_cinema`: the full `post_grade` drawn over the tier3 picture instead of its mid-gray exposure.
+- Per-channel colour on top of `tint`, so GT4R can colour everything but the sky by time of day. Items with it leave the fast pipeline.
+- Verified: Release `gt3r_tests` without a disc, 0 failures, 373 skipped. No test covers the new field.
+
+## 2026-12-25 — Merge upstream GT3 Revisited through 628077a
+
+- Merged 38 upstream commits into `gt4r-expanded-event-rules` (`a576b52`), no conflicts.
+- Verified: Release `gt3r_tests` without a disc, 0 failures, 373 skipped. No GT3 disc run.
+- Also covered by GT4-lux's build and Spec II disc suite. Not pushed.
+
+## 2026-12-24 — Synchronize the engine fork with current upstream
+
+- Synced `GT3-lux/master` and local master to upstream `2a80d9a`. Merged that head into `gt4r-expanded-event-rules` as `428b29c`; preserved the previous branch at `backup/gt4r-expanded-event-rules-before-refresh-20261224` (`d493bd6`).
+- Imports include the voice-mixer straight-pass implementation/typed work area, per-player rumble strength, batched guard-band clipping, Windows GLES probe handling and Android/Quest compute-sampling setup. The custom source delta against upstream remains the optional GT4 event fields and parser/formatter.
+- Verified that the merged engine contains both GT4 upstream's selected engine commit `6607931` and the prior custom branch. This refresh intentionally takes current GT3 master as requested, including its rendering fixes beyond GT4's pin.
+- Built the standalone `gt3r_tests` target in `%LOCALAPPDATA%/Temp/opencode/gt3-lux-upstream-build`, reusing dependency source checkouts but a separate build directory. Targeted mixer, clipping, rumble, mouse-setting and mod-event checks: **19 passed, 12 GT3-disc tests skipped, 0 failures**. Logs: `engine-refresh-configure.log`, `engine-refresh-build.log`, `engine-refresh-targeted-tests.log`.
+- Parent GT4 also rebuilt with this engine: 28 targeted Spec II checks passed; 550 no-disc tests ran with the same 11 baseline input failures. Its isolated 32-car capture/install check matched the next 120 steps exactly.
+- Open: GT3-disc integration and standalone GT3 application playtesting were not run. Parent GT4 journal records publication and recursive-checkout verification. Files: upstream's 17 changed paths, particularly `src/audio/voice_mixer.*`, `src/render/{gpu_model,view3d}.*`, `src/input/input_manager.*`, and their tests. No new PS2-native build target is introduced by this update.
+
+## 2026-12-24 — Publish the shared dependency through GT3-lux
+
+- Created the user-approved `luxsolari/GT3-lux` GitHub fork of `matt-pulsipher/GT3-revisited`. Local `origin` now names the fork; the original repository is retained as `upstream`.
+- Prepared `gt4r-expanded-event-rules` for publication so GT4-lux can fetch its custom event-format commit. Its code remains based on GT4 upstream's engine pin `31db4682`; GT3's independently newer master is not substituted for that tested baseline.
+- Verified GitHub fork parent/admin access, fetched the fork's master, and checked clean source state. Parent GT4 integration records the branch push, pinned commit, build/regression results and fresh recursive-checkout verification.
+- No standalone GT3 application test was run for this repository-routing task. Files: this journal; repository-local Git remote configuration. Parent integration changes `.gitmodules` to the fork URL.
+
+## 2026-12-24 — Persist GT4 player-relative opponent rules
+
+- Branch `gt4r-expanded-event-rules` from upstream `31db4682`. Added `ModEventRace::opponent_cars` and parsing/formatting for `[raceN] opponent_cars = listed | class | model`, plus `qualifying = on` and `place = random`.
+- GT4 Revisited implements the player-relative lineup generation; this engine change only preserves the shared event-file setting, including unknown-value warnings and bounded formatting.
+- Verified through the parent GT4 Release build and its `mod_event_player_relative_rules_roundtrip` test (including qualifying/random), plus Spec II event-loading/lineup tests. GT3's standalone application behavior was not changed or tested for these rules.
+- Ruled out storing a fixed reference car: the user requires matching the car entered at race launch.
+- Files: `src/game/data/mod_event_def.h`, `src/game/data/mod_events.cpp`. Open: upstreaming this optional shared-format field.
