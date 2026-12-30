@@ -363,6 +363,8 @@ std::optional<ModEventDef> parse_mod_event(std::string_view text, const std::str
             if (warnings) warnings->push_back("[" + sec + "] tire_wear = off with tire_wear_scale: the scale turns wear on");
             r.wear = -1;
         }
+        for (const char* key : kModEventHostKeys)
+            if (const std::string value = get(sec.c_str(), key); !value.empty()) r.host[key] = value;
         r.grid = keyword(get(sec.c_str(), "grid"), kGrids, "grid", "[" + sec + "] grid", warnings);
         const std::string qualifying = to_lower(get(sec.c_str(), "qualifying"));
         r.qualifying = qualifying == "on" || qualifying == "true" || qualifying == "1";
@@ -506,6 +508,7 @@ std::string format_mod_event(const ModEventDef& d) {
         if (r.catch_up >= 0) ini.set(sec, "catch_up", kCatchUps[std::clamp(r.catch_up, -1, 1) + 1]);
         if (r.tire_wear_scale) ini.set(sec, "tire_wear_scale", mod_event_scale_key(r.tire_wear_scale));
         if (r.fuel_usage_scale) ini.set(sec, "fuel_usage_scale", mod_event_scale_key(r.fuel_usage_scale));
+        for (const auto& [key, value] : r.host) ini.set(sec, key, value);
         if (r.grid > 0) ini.set(sec, "grid", kGrids[std::clamp(r.grid, 0, 1)]);
         if (r.place > 0) ini.set(sec, "place", std::to_string(r.place));
         else if (r.place == -1) ini.set(sec, "place", "random");

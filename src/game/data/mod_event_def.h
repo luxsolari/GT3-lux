@@ -34,6 +34,9 @@ struct ModEventTune {
     std::vector<std::string> parts;
 };
 
+// The keys of a race's section that are the host game's own (ModEventRace::host).
+inline constexpr const char* kModEventHostKeys[] = {"tire_wear_rate", "fuel_consumption_rate", "time_of_day", "time_speed", "fuel_load"};
+
 struct ModEventRace {
     std::string course; // course label (table 34)
     int laps = 3;
@@ -61,6 +64,8 @@ struct ModEventRace {
     // Tire wear and fuel usage scales (`tire_wear_scale`, `fuel_usage_scale`: default, 1x, 2x or 4x): 0 the race's own;
     // 1, 2 or 4 turns wear (or fuel use) on at that many times its usual rate. GT3 has no fuel use and leaves the second.
     int tire_wear_scale = 0, fuel_usage_scale = 0;
+    // A host game's own settings of the race, carried as written (kModEventHostKeys): GT3 reads none of them.
+    std::map<std::string, std::string> host;
     // Catch-up: the record's rubber band (+0x1B7 .. +0x1BC: how far ahead of the player cars slow down and how far behind
     // they speed up): -1 the base race's, 0 off (none, as Quick race's custom race without catch-up), 1 on (the arcade
     // Normal race's, ANST0001, on dirt ANAD0001: Quick race's custom race with catch-up).
