@@ -11,12 +11,7 @@ namespace gt3r::race {
 
 namespace {
 
-float rdf(ByteSpan d, size_t o) {
-    u32 v = rd32(d, o);
-    float f;
-    std::memcpy(&f, &v, 4);
-    return f;
-}
+float rdf(ByteSpan d, size_t o) { return read_le<float>(d, o); }
 
 // The program's constants: the level thresholds (0x350990..0x350998), 1024 / pi (0x3509A4: the
 // tread's travel per radian in 1/16 texels of a 128-texel repeat).
@@ -85,8 +80,8 @@ float rim_blur_lod(u32 texture_width) {
 
 bool rim_spinning_image(float turn, float limit) { return turn > limit || turn < -limit; }
 
-int rim_blur(bool camera_car, bool glb_rim, bool spinning_image, float turn) {
-    if (glb_rim) return 0;
+int rim_blur(bool camera_car, bool glb_rim, bool spinning_image, float turn, bool turning_rim) {
+    if (glb_rim) return turning_rim && rim_spinning_image(turn) ? 3 : 0;
     if (camera_car) return 1;
     return spinning_image && rim_spinning_image(turn) ? 2 : 0;
 }

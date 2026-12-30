@@ -8,8 +8,8 @@
 // u64 id code (db::id_hash of its label). Purchasable part records share a
 // common prefix: u64 id, u64 car (label of the car the part fits),
 // u8 stage at +0x10 (0 = stock), and a u32 price in credits in the last
-// four bytes of the record (GT3's; Gran Turismo Concept's gear records append
-// 8 bytes after it).
+// four bytes of the record, except tires (+0x14) and Gran Turismo Concept's
+// gear records (+0x2C, GT3's last four bytes, with 8 bytes appended after it).
 //
 // Gran Turismo Concept's databases are the same container with the last six
 // tables in another order (table_layout below) and three longer part records
@@ -45,7 +45,8 @@ struct Texture;
 
 namespace gt3r::data {
 
-// Table indices inside paramdb (= GTDT header index). Names follow the
+// Table indices inside paramdb (= GTDT header index for the 30 part tables and for GT3's
+// layout; the last six can sit elsewhere, see table_layout). Names follow the
 // part prefixes in the record labels and the game's PTEXT_* strings.
 enum class TableId : int {
     Brake = 0,           // br_
@@ -143,18 +144,11 @@ bool country_drives_on_left(std::string_view country);
 // The side for a maker's country; Unknown for none.
 DriverSide country_driver_side(std::string_view maker_country);
 
-// One record of any table, plus the ids resolved for convenience.
-struct RawRecord {
-    u64 id = 0;
-    std::string label;
-    ByteSpan bytes;
-};
-
 struct PartInfo {
     std::string label; // e.g. "tk_r34_gtr_v_99_c"
     std::string car;   // e.g. "r34_gtr_v_99"
     u8 stage = 0;      // 0 = stock, 1.. = sports/semi-racing/racing... (+0x10)
-    u32 price = 0;     // last u32 of the record (+0x14 for tires), in the disc's money units (GtMode::part_price)
+    u32 price = 0;     // the record's price (see above), in the disc's money units (GtMode::part_price)
 };
 
 // Engine (table 6, 88 bytes). Physics confirmed by the spec builder in
@@ -243,8 +237,6 @@ struct Tire {
     std::array<std::string, 4> force_vol; // table 26 labels
 };
 
-struct TireCompound { std::string label; ByteSpan bytes; };
-
 // Car (table 30): default parts + catalogue data.
 struct Car {
     std::string label; // e.g. "r34_gtr_v_99"
@@ -269,6 +261,8 @@ struct Car {
 
 // The table each u64 slot at Car + 8 + 8*i refers to. -1 = unknown slot.
 extern const std::array<int, 27> kCarPartTables;
+// The car's default part id in table `table` (0: no slot for it).
+u64 part_id(const Car& car, TableId table);
 
 struct CarVariant { // tables 31 and 35
     std::string label; // e.g. "ar_s14_ks_aero_96", "corvette_z06_00_385"
@@ -334,8 +328,11 @@ struct ModCar {
     // (name, RGB 0..1) in menu order.
     std::array<std::string, kCarScenes> model_files;
     const std::string& model_file(CarScene s) const { return model_files[size_t(s)]; }
-    std::string wheel; // rim (wheel/<label> on the disc); empty = the donor's
+    std::string wheel; // rim (wheel/<label> on the disc): the front's ([model] wheel_front, else wheel); empty = the donor's
+    std::string wheel_rear; // the rear's ([model] wheel_rear, else wheel); empty = the donor's
     std::string tire;  // host path of the tires' picture ([model] tire, a PNG); empty = the donor's
+    // Host paths of one axle's own picture ([model] tire_front, tire_rear), in place of `tire` there; empty: `tire`
+    std::string tire_front, tire_rear;
     std::optional<DriverSide> driver_side; // the side its file gives (CarDatabase::driver_side)
     float model_lower = 0; // metres to move a glTF body down from its own ground line
     std::shared_ptr<const race::ModLamps> lamps; // [lamps]: a body of its own's lamp glows (race/car_lamp_list.h)
@@ -472,15 +469,18 @@ public:
     u16 add_unistring(std::string_view s) { return u16(unistr_.add(s)); }
     u16 add_string(std::string_view s) { return u16(paramstr_.add(s)); }
     void add_label(std::string_view l) { names_.add(l); }
-    // tire_name is the [model] tire value as written, for the Mods screen (ModCar::tire is its host path).
-    void add_mod_car(ModCar m, const std::string& tire_name = {});
+    // tire_names: the [model] tire, tire_front and tire_rear values as written, for the Mods screen (ModCar::tire,
+    // tire_front and tire_rear are their host paths).
+    void add_mod_car(ModCar m, const std::array<std::string, 3>& tire_names = {});
     void rebuild() { decode(); }
     const std::vector<ModCar>& mod_cars() const { return mod_cars_; }
     const std::vector<ModMaker>& mod_makers() const { return mod_makers_; }
     void add_mod_maker(ModMaker m);
     const ModCar* mod_car(const std::string& label) const;
     // Loaded on the first draw or when the Mods screen asks for warnings. Cars sharing a PNG share its pixels.
-    std::shared_ptr<const scene::Texture> mod_car_tire(const ModCar& car) const;
+    // `axle`: -1 the picture of [model] tire (ModCar::tire), 0 and 1 the front and rear axles' own (tire_front,
+    // tire_rear: null when not given).
+    std::shared_ptr<const scene::Texture> mod_car_tire(const ModCar& car, int axle = -1) const;
     // A course of a mod's own, from <mod>/courses/<label>.ini ([course] name, surface = tarmac | dirt, pictures): a record
     // in the course table, and its menu art in mod_courses(). Its course file is <label> in the disc's course folder
     // (the mod's files/courses/US/<label>), or the one its recipe builds (formats/course/course_recipe.h; [conditions]

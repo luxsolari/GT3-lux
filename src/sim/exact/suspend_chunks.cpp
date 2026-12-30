@@ -3,7 +3,9 @@
 #include "sim/exact/car_record.h"
 #include "sim/exact/race_inputs.h"
 #include "sim/program.h"
+#include "base/utf8.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace gt3r::sim::exact::suspend {
@@ -17,33 +19,6 @@ u8 boolean(Reader& r, const char* what) {
     const u8 v = r.u8v();
     if (v > 1) throw FormatError(std::string("invalid suspend boolean: ") + what);
     return v;
-}
-
-bool valid_utf8(const std::string& v) {
-    const auto* p = reinterpret_cast<const unsigned char*>(v.data());
-    const size_t n = v.size();
-    for (size_t i = 0; i < n;) {
-        const unsigned char c = p[i];
-        if (c < 0x80) {
-            ++i;
-            continue;
-        }
-        unsigned need_bytes = 0;
-        u32 cp = 0, minimum = 0;
-        if (c >= 0xc2 && c <= 0xdf) need_bytes = 1, cp = c & 0x1f, minimum = 0x80;
-        else if (c >= 0xe0 && c <= 0xef) need_bytes = 2, cp = c & 0x0f, minimum = 0x800;
-        else if (c >= 0xf0 && c <= 0xf4) need_bytes = 3, cp = c & 0x07, minimum = 0x10000;
-        else return false;
-        if (i + need_bytes >= n) return false;
-        for (unsigned k = 1; k <= need_bytes; ++k) {
-            const unsigned char x = p[i + k];
-            if ((x & 0xc0) != 0x80) return false;
-            cp = (cp << 6) | (x & 0x3f);
-        }
-        if (cp < minimum || (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) return false;
-        i += need_bytes + 1;
-    }
-    return true;
 }
 
 } // namespace
@@ -322,7 +297,6 @@ PaintMetadata parse_paint_metadata(ByteSpan bytes) {
         row.color = r.u32v();
         v.entries.push_back(row);
     }
-    r.require_done("GPNT");
     return v;
 }
 
@@ -453,10 +427,20 @@ Bytes encode_launch_metadata(const LaunchMetadata& v) {
     w.u64v(v.best_run_time_bits), w.u64v(v.ghost_time_bits);
     for (s32 ms : v.session_best_ms) w.u32v(u32(ms));
     w.u16v(0), w.u32v(0);
+    if (launch_metadata_version(v) >= 2) {
+        w.s32v(v.tires);
+        write_s32s(w, v.opponent_tires, kMaxLaunchRows);
+    }
     return w.finish();
 }
 
-LaunchMetadata parse_launch_metadata(ByteSpan bytes) {
+u16 launch_metadata_version(const LaunchMetadata& v) {
+    const bool tires = v.tires >= 0 || std::any_of(v.opponent_tires.begin(), v.opponent_tires.end(), [](s32 t) { return t >= 0; });
+    return tires ? 2 : 1;
+}
+
+LaunchMetadata parse_launch_metadata(ByteSpan bytes, u16 version) {
+    need(version == 1 || version == 2, "unsupported GLCH version");
     Reader r(bytes);
     LaunchMetadata v;
     v.mode = r.str32(64), v.race_code = r.str32(128), v.event = r.str32(128), v.course = r.str32(128);
@@ -529,7 +513,14 @@ LaunchMetadata parse_launch_metadata(ByteSpan bytes) {
     for (u64 bits : {v.best_run_time_bits, v.ghost_time_bits}) need((bits >> 52 & 0x7FF) != 0x7FF, "GLCH run time is not finite");
     for (s32& ms : v.session_best_ms) ms = s32(r.u32v()), need(ms >= -1, "GLCH session best is negative");
     need(r.u16v() == 0 && r.u32v() == 0, "GLCH reserved tail nonzero");
+    if (version >= 2) {
+        v.tires = r.s32v();
+        v.opponent_tires = read_s32s(r, kMaxLaunchRows, "opponent tires");
+    }
     r.require_done("GLCH");
+    auto tire_stage = [](s32 t) { return t >= -1 && t <= 12; };
+    need(tire_stage(v.tires) && std::all_of(v.opponent_tires.begin(), v.opponent_tires.end(), tire_stage), "invalid GLCH tire stage");
+    need(v.opponent_tires.empty() || v.opponent_tires.size() == v.opponents.size(), "GLCH opponent tire count mismatch");
     const bool gt = v.mode == "go_race" || v.mode == "go_free_run" || v.mode == "go_license";
     need(gt || v.mode == "go_machine_test" || v.mode == "single_race" || v.mode == "time_trial" || v.mode == "free_run",
          "unsupported GLCH launch mode");

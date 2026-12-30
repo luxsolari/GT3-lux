@@ -30,26 +30,26 @@ namespace gt3r::game {
 
 namespace {
 
-constexpr u8 kVersion = 1;
+constexpr u8 kVersion = 2; // protocol 8 includes wheel offers
 constexpr u8 kArcadePackage = 32; // lobby flag, after the colour and livery
 
 // Every CarSettings value in a fixed order (encode / decode walk the same list).
-template <class F>
-void each_setting(sim::CarSettings& s, F&& f) {
-    for (int& v : s.gears) f(v);
+template <class S, class F>
+void each_setting(S& s, F&& f) {
+    for (auto& v : s.gears) f(v);
     f(s.final_drive), f(s.gear_slider), f(s.front_torque), f(s.brake_front), f(s.brake_rear);
     f(s.downforce_front), f(s.downforce_rear);
-    for (int& v : s.turbo) f(v);
-    for (int& v : s.camber) f(v);
-    for (int& v : s.ride_height) f(v);
-    for (int& v : s.toe) f(v);
-    for (int& v : s.spring) f(v);
-    for (int& v : s.motion_ratio) f(v);
-    for (int& v : s.damper) f(v);
-    for (int& v : s.arb) f(v);
-    for (int& v : s.lsd) f(v);
+    for (auto& v : s.turbo) f(v);
+    for (auto& v : s.camber) f(v);
+    for (auto& v : s.ride_height) f(v);
+    for (auto& v : s.toe) f(v);
+    for (auto& v : s.spring) f(v);
+    for (auto& v : s.motion_ratio) f(v);
+    for (auto& v : s.damper) f(v);
+    for (auto& v : s.arb) f(v);
+    for (auto& v : s.lsd) f(v);
     f(s.tcs);
-    for (int& v : s.ascc) f(v);
+    for (auto& v : s.ascc) f(v);
 }
 
 // A package's identity: 64 lower-case hex digits (its SHA-256).
@@ -77,8 +77,7 @@ Bytes encode_online_car(const OnlineCar& c) {
     w.u8_(c.paint);
     if (c.kind == OnlineCar::Kind::Garage) {
         for (u64 p : c.parts) w.u32_(u32(p)), w.u32_(u32(p >> 32));
-        sim::CarSettings s = c.settings;
-        each_setting(s, [&](int& v) { w.u32_(u32(s32(v))); });
+        each_setting(c.settings, [&](int v) { w.u32_(u32(s32(v))); });
         w.f32_(c.engine_wear_m);
         w.f32_(c.oil_m);
         w.str(c.wheel);
@@ -88,17 +87,11 @@ Bytes encode_online_car(const OnlineCar& c) {
     } else if (c.kind == OnlineCar::Kind::Arcade) {
         w.str(c.arcade);
     }
+    if (!write_wheel_offers(w, c.wheels)) return {};
     if (!c.digest) return w.data;
-    w.bytes(*c.digest); // trailing: older games stop reading before it
-    // A mod car's donor and a garage mod car's package after the digest: 0.5.0 ignores what follows the digest. Only with
-    // a digest, which the decoder would otherwise take these bytes for (the lobby always sends one).
-    // Then a disc, mod or arcade car's lobby tires and settings (a mod car's donor first, empty or not, which 0.5.0 and later
-    // read before them): u8 tire type (0xFF: the car's own), u8 flags (1: settings follow), the settings. Older games ignore
-    // them (their digest of the car then differs from ours).
-    // Flag 2: a custom colour follows the settings (u8 R, G, B); games before it stop reading after the settings.
-    // Flag 4: a livery's package follows (string hash, u32 size).
-    // A mod car's are flags 8 (colour) and 16 (livery): games before them refuse a mod car with flags 2 or 4, and pass
-    // over these (they show its own paint).
+    w.bytes(*c.digest);
+    // Packages and donor labels accompany the digest. Lobby flags 1, 2 and 4
+    // select tuning, color and livery. Mod cars use 8 and 16 for color and livery.
     const bool mod = c.kind == OnlineCar::Kind::Mod;
     const bool paintable = c.kind != OnlineCar::Kind::Garage;
     const bool color = c.color && paintable;
@@ -119,17 +112,13 @@ Bytes encode_online_car(const OnlineCar& c) {
         w.u8_(c.tires >= 0 ? u8(c.tires) : u8(0xFF));
         w.u8_((tune ? 1 : 0) | (color ? (mod ? 8 : 2) : 0) | (livery ? (mod ? 16 : 4) : 0) |
               (arcade_package ? kArcadePackage : 0));
-        if (tune) {
-            sim::CarSettings t = *c.tune;
-            each_setting(t, [&](int& v) { w.u32_(u32(s32(v))); });
-        }
+        if (tune) each_setting(*c.tune, [&](int v) { w.u32_(u32(s32(v))); });
         if (color)
             for (int k = 0; k < 3; ++k) w.u8_(u8(*c.color >> (8 * k)));
         if (livery) {
             w.str(c.livery);
             w.u32_(c.livery_size);
         }
-        // Older lobbies still read the arcade variant and its tire choice, then ignore the offer.
         if (arcade_package) {
             w.str(c.package);
             w.u32_(c.package_size);
@@ -137,31 +126,6 @@ Bytes encode_online_car(const OnlineCar& c) {
         }
     }
     return w.data;
-}
-
-Bytes encode_online_car_extra(const OnlineCarExtra& e) {
-    net::Writer w;
-    w.u8_(1); // (its version)
-    w.str(e.wheel);
-    w.str(e.wheel_package);
-    w.u32_(e.wheel_package_size);
-    return w.data;
-}
-
-std::optional<OnlineCarExtra> decode_online_car_extra(ByteSpan data) {
-    if (data.size() > 512) return std::nullopt;
-    net::Reader r(data);
-    if (r.u8_() != 1) return std::nullopt;
-    OnlineCarExtra e;
-    e.wheel = r.str();
-    e.wheel_package = r.str();
-    e.wheel_package_size = r.u32_();
-    if (!r.ok()) return std::nullopt;
-    if (!e.wheel.empty() && !valid_wheel_label(e.wheel)) return std::nullopt;
-    if (!e.wheel_package.empty() &&
-        (e.wheel.empty() || !package_hash(e.wheel_package) || e.wheel_package_size == 0 || e.wheel_package_size > kMaxPackageBytes))
-        return std::nullopt;
-    return e; // (anything after it: a later game's, ignored)
 }
 
 std::optional<OnlineCar> decode_online_car(ByteSpan data) {
@@ -184,14 +148,16 @@ std::optional<OnlineCar> decode_online_car(ByteSpan data) {
         c.engine_wear_m = r.f32_();
         c.oil_m = r.f32_();
         c.wheel = r.str();
+        if (!c.wheel.empty() && !valid_wheel_label(c.wheel)) return std::nullopt;
     } else if (c.kind == OnlineCar::Kind::Mod) {
         c.package = r.str();
         c.package_size = r.u32_();
-        if (!package_hash(c.package)) return std::nullopt;
+        if (!c.package.empty() && !package_hash(c.package)) return std::nullopt;
     } else if (c.kind == OnlineCar::Kind::Arcade) {
         c.arcade = r.str();
         if (c.arcade.empty()) return std::nullopt;
     }
+    if (!read_wheel_offers(r, c.wheels)) return std::nullopt;
     if (r.remaining() >= 32) { // the spec digest (absent from older games' descriptors)
         ByteSpan d = r.bytes(32);
         c.digest.emplace();
@@ -227,7 +193,7 @@ std::optional<OnlineCar> decode_online_car(ByteSpan data) {
         if (flags & (mod ? 16 : 4)) {
             c.livery = r.str();
             c.livery_size = r.u32_();
-            if (!package_hash(c.livery) || c.livery_size == 0 || c.livery_size > kMaxLiveryBytes + 64 * 1024) return std::nullopt;
+            if (!package_hash(c.livery) || c.livery_size == 0 || c.livery_size > kMaxLiveryBytes) return std::nullopt;
         }
         if (c.kind == OnlineCar::Kind::Arcade && (flags & kArcadePackage)) {
             if (c.arcade != c.car) return std::nullopt;
@@ -237,7 +203,7 @@ std::optional<OnlineCar> decode_online_car(ByteSpan data) {
             if (!package_hash(c.package) || c.package_size == 0 || c.package_size > kMaxPackageBytes) return std::nullopt;
         }
     }
-    if (!r.ok() || c.car.empty()) return std::nullopt;
+    if (!r.ok() || c.car.empty() || c.package_size > kMaxPackageBytes) return std::nullopt;
     return c;
 }
 
@@ -245,7 +211,6 @@ OnlineCar online_car_from_db(const data::CarDatabase& db, const std::string& lab
     OnlineCar c;
     c.car = label;
     c.paint = paint;
-    c.kind = OnlineCar::Kind::Disc;
     if (const data::ModCar* m = db.mod_car(label)) c.kind = OnlineCar::Kind::Mod, c.donor = m->donor;
     if (const data::Car* dc = db.car(label)) c.name = ascii(dc->latin_name.empty() ? label : dc->latin_name);
     return c;
@@ -330,6 +295,12 @@ bool has_tire_records(const data::CarDatabase& db, const std::string& base, int 
     return db.record(data::TableId::FrontTire, "ft_" + base + "_" + sfx) && db.record(data::TableId::RearTire, "rt_" + base + "_" + sfx);
 }
 
+// A disc or mod car's parts and settings (online_car_parts, online_car_settings), when the car is here.
+std::pair<std::array<u64, 27>, sim::CarSettings> lobby_parts_settings(const data::CarDatabase& db, const OnlineCar& c) {
+    const std::array<u64, 27> parts = *online_car_parts(db, c);
+    return {parts, c.tune ? *c.tune : sim::stock_settings(db, c.car, parts)};
+}
+
 bool same(const sim::CarSettings& a, const sim::CarSettings& b) {
     static_assert(std::is_trivially_copyable_v<sim::CarSettings>);
     return std::memcmp(&a, &b, sizeof a) == 0;
@@ -347,9 +318,8 @@ std::string lobby_setup_problem(const data::CarDatabase& db, const OnlineCar& c)
     if (c.tires < 0 && !c.tune) return {};
     if (!db.car(c.car)) return {};
     if (c.tires > 0 && !fitted_tires(db, c.car, c.tires)) return "a part GT Mode does not fit on this car (tires)";
-    const std::optional<std::array<u64, 27>> parts = online_car_parts(db, c);
-    const std::optional<sim::CarSettings> settings = online_car_settings(db, c);
-    return parts && settings ? garage_setup_problem(db, c.car, *parts, *settings) : std::string();
+    const auto [parts, settings] = lobby_parts_settings(db, c);
+    return garage_setup_problem(db, c.car, parts, settings);
 }
 
 } // namespace
@@ -435,8 +405,7 @@ void set_online_car_settings(const data::CarDatabase& db, OnlineCar& c, const si
 
 std::string settings_text(const sim::CarSettings& s) {
     std::string out;
-    sim::CarSettings t = s;
-    each_setting(t, [&](int& v) { out += (out.empty() ? "" : ",") + std::to_string(v); });
+    each_setting(s, [&](int v) { out += (out.empty() ? "" : ",") + std::to_string(v); });
     return out;
 }
 
@@ -473,13 +442,8 @@ std::optional<sim::CarSpec> online_car_spec(const data::CarDatabase& db, const O
     }
     if (c.kind != OnlineCar::Kind::Garage) {
         if (c.tires < 0 && !c.tune) return sim::build_car_spec(db, c.car, error);
-        const std::optional<std::array<u64, 27>> parts = online_car_parts(db, c);
-        const std::optional<sim::CarSettings> settings = online_car_settings(db, c);
-        if (!parts || !settings) {
-            if (error) *error = "no car " + c.car + " here";
-            return std::nullopt;
-        }
-        return sim::build_car_spec(db, c.car, *parts, *settings, error);
+        const auto [parts, settings] = lobby_parts_settings(db, c);
+        return sim::build_car_spec(db, c.car, parts, settings, error);
     }
     std::optional<sim::CarSpec> s = sim::build_car_spec(db, c.car, c.parts, c.settings, error);
     if (!s) return s;
@@ -521,8 +485,7 @@ int online_car_local_paint(const data::CarDatabase& db, const OnlineCar& c, cons
 
 std::string online_car_base(const data::CarDatabase& db, const OnlineCar& c) {
     if (c.kind == OnlineCar::Kind::Arcade)
-        for (const data::CarVariant& v : db.arcade_cars())
-            if ((v.label == c.arcade || v.label == "_" + c.arcade) && db.car(v.car)) return v.car;
+        if (const data::CarVariant* v = arcade_variant(db, c.arcade)) return v->car;
     return db.car(c.car) ? c.car : std::string();
 }
 
@@ -621,11 +584,9 @@ PowerPeak spec_power_peak(const sim::CarSpec& s, float condition) {
     const size_t n = std::min(e.curve_rpm.size(), e.curve_torque.size());
     PowerPeak best;
     if (n == 0) return best;
-    // Sample from the first curve point (rpm rounded to 100) up to max(rev limit, last
-    // point); only rpm up to the rev limit can set the peak; strictly greater wins.
+    // Sample from the first curve point (rpm rounded to 100) up to the rev limit; strictly greater wins.
     const int limit = int(e.rev_limit_rpm);
     const int first = (int(e.curve_rpm[0]) + 50) / 100 * 100;
-    const int last = std::max(limit, (int(e.curve_rpm[n - 1]) + 50) / 100 * 100);
     // The original's curve axis is in rad/s; look up in the same domain so float ties on a
     // flat power plateau resolve the same way.
     constexpr float kRpmToRadS = 0.10471976f; // 2*pi/60
@@ -641,8 +602,7 @@ PowerPeak spec_power_peak(const sim::CarSpec& s, float condition) {
         const float t = span > 0 ? (v - w[i - 1]) / span : 1.0f;
         return e.curve_torque[i - 1] + (e.curve_torque[i] - e.curve_torque[i - 1]) * t;
     };
-    for (int rpm = first; rpm <= last; rpm += 100) {
-        if (rpm > limit) continue;
+    for (int rpm = first; rpm <= limit; rpm += 100) {
         float omega = ps2::mul(float(rpm), kRpmToRadS);
         float t = lookup(omega);
         float kgfm = ps2::mul(t, condition) / 9.8f; // the looked-up torque x the condition factor

@@ -73,7 +73,7 @@ them, then the state.
 | `screen_race.cpp` | Core: constructors (menu / online / `--screen race`), `update` / `render` dispatch, `init` / `begin` and the loading picture (`render_loading`), the menu request handler, `make_*_race_screen`, the screen registration |
 | `screen_race_launch.cpp` | GT3R_RACE parsing (`read_preset`), menu requests → course / car / event / options (`resolve_launch`), online launches (`resolve_online`) |
 | `screen_race_setup.cpp` | Loading and (re)starting a run: `start`, `build_vehicle` (the run's `RaceField` on the exact core; a race that cannot be set up becomes the error page), `restart` / `reset_run_state`, warp, TV cameras, LOAD GHOST |
-| `screen_race_drive.cpp` | The race loop: `update_drive` (one frame) and `tick` (one race step), the race's AI taking the player's car (autopilot) and scripted inputs, finish detection, gear hint, dirt, pylons, tyre smoke, force feedback |
+| `screen_race_drive.cpp` | The race loop: `update_drive` (one update) and `tick` (one race step), the race's AI taking the player's car (autopilot) and scripted inputs, finish detection, gear hint, dirt, pylons, tyre smoke, force feedback |
 | `screen_race_render.cpp` | `render_drive`: 3D views (1P, 2P split, 4:3 frame), draw items, reflections, mirrors, sun / lamps, `hud_data`, the results / licence / time-trial overlays |
 | `screen_race_audio.cpp` | Music cues, the song controls (`song_controls`, `skip_song`), course ambience listeners, extra car sound inputs, `silence` |
 | `screen_race_select.cpp` | The standalone selection page: course / car picker and saved-replay list |
@@ -94,9 +94,13 @@ them, then the state.
 
 ## Loop
 
+At the 30 fps target the app still requests 60 updates per second. Each update samples
+controls before the race steps. The render pass runs when the next picture is due.
+If an update arrives late, the ticks it catches up share that update's sample.
+
 ```
 update(dt):
-  FixedStep::advance(dt)          -> n ticks of 1/60 s (sim::kDefaultTickHz), at most 8 per frame
+  FixedStep::advance(dt)          -> n ticks of 1/60 s (sim::kDefaultTickHz), at most 8 per update
                                      (online: FixedStep::follow, by the clock since the synchronised start)
   per tick: prev = state; inputs = ControlMapper(pad) (the race reads the pad itself)
             field.step(inputs, 1/60)     (race::ExactField: one step of GT3's race on the exact core)
@@ -506,6 +510,9 @@ SDL's trigger rumble does nothing there.
   CONTINUE / EXIT, time trials / licence tests / machine tests CONTINUE / EXIT / TRY AGAIN,
   replays CONTINUE / EXIT / REPLAY OPTIONS; EXIT asks "Exit race?" (OK / CANCEL) and ends the
   race into its quick menu; the selected button blinks (30-frame fade); SE cursor / ok / cancel.
+  The scene stands still and is drawn about twice a second (`GpuContext::set_scene_still`, RENDERING.md);
+  each frame online, in split screen, with the optional passes, and with a ghost (the half of its samples
+  that shows it swaps each frame).
   A finish that sets a session record (`race::sets_record` / `locks_retry` in `rank_finish`:
   the player's run, not a replay, demo or failed run, a time at or under the session's best
   lap before it, none yet counting: the visit's first time-trial or 0-400 m / 0-1000 m finish
@@ -591,7 +598,7 @@ SDL's trigger rumble does nothing there.
   cancelling that): the 3D picture alone, read back at the size it was rendered
   (`View3D::read_picture`: supersampled pictures at their full size, the original resolution's
   640 x 448), as `screenshots/gt3r-photo-<date>-<time>.png` in the save folder chosen in
-  the settings ([saves] folder; by default the user data folder, where F12's screenshots go). "Photo saved" shows as a toast; the crosshair, menu and hints are not in the file.
+  the settings ([saves] folder; by default the user data folder, where F12's screenshots go). The app's `PictureWriter` (`formats/picture_writer.h`) compresses and writes it while the game goes on, as F12's screenshots; "Photo saved" shows as a toast once the file is there; the crosshair, menu and hints are not in the file.
   A replay's list also has Video export (ours, screen_race_export.cpp, on the shared `app/video_export.h`).
   It opens the setup panel first, the replay still paused (`open_export_setup`, `VideoExportSetup`):
   output MP4 or PNG frames, frame rate 30 / 60 fps, size 480p / 720p / 1080p / 4K, aspect 16:9 / 4:3,
@@ -660,9 +667,10 @@ SDL's trigger rumble does nothing there.
   video track is written as it comes, not interleaved with the sound (interleaving held about a
   second of frames back for sound not made yet). Elsewhere for now (`Mp4Writer::available`), or when
   no encoder starts, PNG frames. With PNG output it goes to a `PngStreamWriter`
-  (formats/png_stream.h): a writer thread appends it as an RGB PNG (`encode_png_rgb`: Sub filter,
-  zlib level 1) to segment files of 600 frames, `videos/gt3r-video-<date>-<time>/frames-NNN.pngs` in
-  the save folder chosen in the settings ([saves] folder), with a README.txt giving the ffmpeg command
+  (formats/png_stream.h): encoder threads (half the device's cores, four at most; one with four cores
+  or fewer or under 6 GiB of memory; 256 MiB for all of them and the frames waiting) append it, in
+  the frames' order, as an RGB PNG (`encode_png_rgb`: Sub filter, zlib level 1) to segment files of
+  600 frames, `videos/gt3r-video-<date>-<time>/frames-NNN.pngs` in the save folder chosen in the settings ([saves] folder), with a README.txt giving the ffmpeg command
   (`-f image2pipe -c:v png -i "concat:..."`). The screen shows the frame as it builds, as large as
   fits above the progress panel: frames done, the percentage, time remaining (from the time per frame
   so far), the frame's renders, and Circle / Start (or a tap on the panel) to stop, which keeps the
@@ -844,8 +852,11 @@ textures as palette indices) to the race. `race::ClutAnimations` (owned by `Cour
 the scenery, backdrop and slot 5, by `WetRoad` for slot 9 and by `Billboards`) restarts them in
 `reset_run_state` (every live run and replay: back to frame 0, then the start signal for the
 run's countdown, 0 for rolling and flying starts), advances them 1/60 s per race step (`tick`,
-so not while paused) and uploads the recoloured textures once per drawn frame
-(`GpuModel::update_textures`, mipmaps rebuilt). The alpha test of a primitive whose texture an
+so not while paused) and hands the models the new colors once per drawn frame
+(`GpuModel::update_palettes`). A texture something sampled since its last upload is uploaded then, its mipmaps
+rebuilt; the others wait until a draw samples them (`GpuModel::sampled_texture`, which every view, mirror,
+reflection, shadow and lighting pass binds a model's textures through), so signs out of sight cost only their
+palettes. The alpha test of a primitive whose texture an
 animation feeds is decided over every frame's palette (`build_model`'s minimum alpha).
 
 ## HUD
@@ -1149,6 +1160,9 @@ rebuilds its field from the record wherever it is played (`build_vehicle` while 
   arcade, licence, quick race, 2P) writes at once (a toast, no slot page) to
   `<save folder>/replays/<course>_<car>_<stamp>.gt3replay` (two saves in one second get the next
   stamp). That folder is all the theater lists: no slots, no capacity limit.
+  The lists (the theater, the quick menus' records) read each file's header (`Replay::parse_header`): the race record is
+  checked to its end and the inputs' length counted, without keeping either, so they leave out exactly the files that
+  `Replay::parse` refuses.
 - Selection screen: Circle lists saved replays; Cross plays one.
 - During playback: the replay cameras, GT3's replay pad (see REPLAY OPTIONS below),
   Start pauses (the replay pause; Select there: Resume, Restart replay, Camera, Save, Stop
@@ -1231,13 +1245,21 @@ original's pages: theater, DEMONSTRATION list, Analyzer top, REPLAY OPTIONS):
     (`exact_snapshot`: the race object with its cars, flow, random registers, sparks and collision bodies, the
     playback's place in its record, the field's car views) and everything `tick()` carries from step to step on the
     screen (the replay's inputs, the clocks, the lap timer, the lap list and lap events, the finish, the pylons, the
-    brake lamps' history). Past 120 keyframes or 192 MiB (64 MiB on phones) the store doubles its stride and drops
-    the keyframes off it; step 0 stays. A keyframe of a four-car race is about 0.12 MiB; the log gives each keyframe's
+    brake lamps' history, the course's animations, the heat haze, the turbo sounds). Past 192 MiB (64 MiB on phones and on
+    computers with under 6 GiB of memory; `race::KeyframeLimit`) the store doubles its stride and drops the keyframes off it, but
+    never while it holds 120 or fewer; step 0 stays. The dropped ones' memory is freed one keyframe a step. A keyframe of a four-car race is about 0.12 MiB; the log gives each keyframe's
     size and the store's total.
   - A seek puts back the latest keyframe at or before its target when that is closer than playing on, then runs
     `tick()` (its sounds off) up to the target, 8 ms of it each display frame, keeping a keyframe wherever one is due
     (`race::KeyframeSeekHost`); the timeline shows how far it has come. A newer target replaces the one in flight. The race lands bit for bit where an uninterrupted replay is
     (`race_hash`), with the same laps, lap times and camera lap (test `replay_exact_seek_disc`).
+  - Near states (`KeyframeStore::aim`, `start_for`): a seek also keeps the states of frames it steps past before its
+    target, in the target's stride: every 8th frame, and the last 8 up to the target. A frame back then puts back the
+    frame before its target and runs one step; every 8th runs up to 8 and keeps the next run. The first frame back, and
+    the first past a keyframe, run on from the keyframe. They have 32 MiB of their own (8 MiB on phones); where that
+    holds fewer states than the stride needs, the spacing widens to fit (32 cars, or a replay long enough to have
+    doubled its stride). A seek drops the ones of no use to its target, and a new or restarted replay drops them all with
+    the keyframes. A game that gives `KeyframeStore::reset` no `near_bytes` keeps none.
   - Sound: a seek stops the car sounds; they stay off while the replay is paused, seeking or not at 1x, and start
     again from the replay's state when it plays at 1x. The music plays on.
   - The timeline (`app/replay_timeline.*`) shows only while the replay is paused, dragged or seeking, and for 1.5 s
@@ -1253,7 +1275,8 @@ original's pages: theater, DEMONSTRATION list, Analyzer top, REPLAY OPTIONS):
     owns pausing and gives its keyframes. A seek's progress shows only once it has run 0.25 s (the playhead at the
     target until then, so seeks that land within a frame or two never flash it), and the last picture before a seek
     is held while it runs (the dissolve's frozen picture at full weight: `picture_held`, `take_freeze`) instead of the
-    frames it passes through.
+    frames it passes through. In GT3 a paused replay's seek lands with no dissolve running, so no earlier picture stays
+    over the frame.
 - **Demonstration**: the disc's demonstration runs (`demo/<event>`, 48 licence tests then 10
   arcade time trials, the original's order, names and info) on the same page; one plays as its
   licence test / time trial driven by the demo's inputs, TV cameras (the REPLAY OPTIONS view
@@ -1432,7 +1455,9 @@ theater's demonstrations, the licence preview) follow NTSC-U's on every disc
   car (table 31: the opponents, a licence test's car) or an arcade car (table 35) from its record, parts and
   settings (`variant_equipment`; an arcade car's tyres switched to the car page's stage), a database car with
   its parts; then every entry on the course's tyres (`sim::exact::course_tires`: dirt stage 12, wet the front's
-  stage + 13; a replay's and a whole-run ghost's cars as recorded); the screen keeps the launch's source
+  stage + 13; a replay's and a whole-run ghost's cars as recorded), after the tyres Quick race chose for it
+  (`ExactHuman::tires`, `FieldConfig::opponent_tires`; `race::fit_chosen_tires`, "Starts and event fields" below);
+  the screen keeps the launch's source
   (`launch_source_`). A player's entry: pedal style 0
   (automatic) or 1 (manual; the pause menu's AT / MT changes it on the record while the pad drives), the
   steering-wheel type 1 when the player's controller is a wheel (`DeviceKind::Wheel`), ASM / TCS from the Options (arcade single race,
@@ -1550,6 +1575,23 @@ shows that grid, worked out with the race's own `exact_grid_figure` and `gt_grid
 overrides in the race record (version 5) and the paints in the file (format v13). A custom race can be saved under a name:
 `[quickrace_race<n>]` in config.ini, the same keys as the last one in `[quickrace_custom]`.
 
+Quick race's tires (`tire_choice`, `app/opponent_grid.h`): the setup page's car, and on the custom race every car of the
+lineup, the player's included, has a Tires row of two boxes. The first is Default (the car's own tyres: the event's entry,
+the arcade car's racing set, the car's stock parts), Stock, Sports, Racing, Simulation or Arcade; the second, for Racing,
+the compound (Super-slick to Super-soft) and, for Arcade, its Racing or Drift set. A choice is a tyre stage (0 stock, 1 sports,
+2 .. 8 the compounds, 9 simulation, 10 / 11 the arcade's sets) and is offered only when the car's database has a front and a
+rear record of that stage (`sim::exact::tire_stages`, found as the race finds the course's tyres), so a road car and its race
+version each have their own; mod cars' records count the same. Left / right steps the first box, L1 / R1 the second. The
+custom race's All tires row gives every car one choice where it has it (the others keep their own). The race fits the chosen
+stage's records to both axles, then the course's tyres (`race::fit_chosen_tires`, `GameRequest::tires` and
+`opponent_tires`): on a dirt course every car's dirt set whatever was chosen (the rows show it, fixed), on the wet Route 5
+the chosen set's wet version (stage + 13: Simulation on 22). A licence test's, time trial's or pod race's own car races as
+the test has it (no row); the event's other cars are never changed. The choices are kept as `tires = <stage>` (the player's;
+-1 Default) in `[quickrace]`, `[quickrace_custom]` and `[quickrace_race<n>]`, and an opponent's after its skill
+(`opponent<k> = <car>:<paint>:<skill>:<stage>`). A replay keeps each car's tyre parts in its record; a suspended race keeps
+the choices in its launch (`GLCH` version 2) for a restart.
+
+
 ### Starts and event fields
 
 From the event record (database table 32; `race::event_start`):
@@ -1603,7 +1645,8 @@ too: `race_hash` takes GT3's eight places of the order, or every car of a bigger
 - **Grid.** Courses keep six grid places (Trial Mountain eight, Smokey Mountain North five). With
   `FieldConfig::made_grid` (`RaceSetup::made_grid`, kept in the race record from version 7) a place past the
   course's table is made along the main line (`made_grid_slot`, sim/exact/start.cpp): the table's places measured
-  against the line at their race distance (the line's own points lie up to hundreds of metres apart), then its pattern
+  against the line at their race distance (the line's own points lie up to hundreds of metres apart; measured once for
+  all of a start's cars, and again at the next start), then its pattern
   continued behind the last row: two lanes as far apart as the last two places, each car 8 m behind the one before
   (half a row where the table's rows are closer; at least 6 m), closing up where the road is narrow and facing along the line. The road is the grid's own surface (not a kerb the line
   cuts across), to the first wall, and half way to the pit lane line where that leaves the main one; no wall may stand
@@ -1619,6 +1662,12 @@ too: `race_hash` takes GT3's eight places of the order, or every car of a bigger
   its times set the race's grid only when every car of the race ran it. Past what the lap holds at GT3's 200 m a car
   (300 m + 200 m a car behind the line), the cars start it closer together. The quick menus' six-row lists show the
   player's own row, with its place, in the sixth when they are further down.
+- **Drivers** (`RaceSetup::field_traffic`, kept in the race record from version 11; never online). With more than six
+  cars, a computer driver takes a quarter of GT3's corner bonus, and one more than a metre inside its line in a corner
+  aims as far to the outside of it, at most 3 m (`ai_inside`). It also leaves the others room (`ai_room`). Behind a car
+  on its path, a driver goes no faster than it can slow from to that car's speed within the gap (0.8 m and a hundredth
+  of its speed kept). For a car alongside, it moves its aim aside, as far as the road goes (`ai_road_shift`), to keep a
+  metre between the two, now and where both aim. Six cars or fewer drive as GT3's.
 - **Pit boxes.** A stop line has boxes for six cars, counted back from its end by the car's index. The cars past them
   share the boxes behind the player's, in turn (GT3's count gives them points before the boxes, and no stop).
 - **HUD place.** GT3's rank strings stop at "12th"; past it the place is made of the same rank-font glyphs
@@ -1872,6 +1921,16 @@ during a build, for its spark points first, is the one its model is made from
 cut-out colouring, decided by their bytes alone) is made once for all of them
 (`gtm1::SharedBuilds`, keyed by the bytes' hash); a builder asking for a piece another is
 making waits for it. Both are let go when the build ends.
+
+Within a build, the pictures a texture pack has for a texture set are read and decoded on
+several threads (`texture_pack::for_each_picture`, from `gtm1::decode_texture_set`). The
+course's build and every car's share the same helper threads: three fewer than the device has
+processors and at most four, none on a device with less than 5 GB of memory. A helper takes a
+picture only while all the pictures being decoded stay within a 64th of the device's memory, at
+most 128 MB. A picture that has no room, or that fails while helpers run, is done again by the
+build's own thread alone, and only then counts as broken. A build never waits for memory. The
+helpers keep the build's own priority: it waits for the pictures they are on, and a system whose
+every core is busy may hold a low-priority thread back for seconds.
 
 The course is built ahead of all this: when the menus start a race (`GameFlow::request_race`), their
 transition runs for 40 frames before the race screen loads, and in that time one thread reads the course
@@ -2264,7 +2323,7 @@ the resumed run steps on bit for bit as the uninterrupted one would have (tests 
 | `GSNP` | the race's exact state at the suspend, with its hash |
 | `GRTX` | what the list shows, and the run's id (`run_id`) |
 | `GPNT` | the cars' paints (optional) |
-| `GLCH` | the launch: the menus' request and what the race screen knows beyond the race |
+| `GLCH` | the launch: the menus' request and what the race screen knows beyond the race (version 2 adds Quick race's tire choices, written only when a car has one) |
 | `GBRN` | the visit's best run, as a replay (optional) |
 | `GGHO` | the ghost's race record, when the ghost is not that best run (optional) |
 
@@ -2428,9 +2487,13 @@ by the course area):
   slivers, soft and broken up; compared with a PCSX2 capture, 2026-10-22). VR eyes draw
   them with the 2D renderer (`render::submit_2d`). Visibility: a 3 × 3 ray
   grid over the original's 10-pixel box, to 0.2 m in front of the lamp, against
-  the course occluder and the bodies of the cars the view draws (`CarVisual::occluder`:
-  each body's opaque LOD-0 triangles in its own frame; `RaceScreen::glow_blocked`), as
-  GT3's depth test sees them. The halo is the flare system's 14-segment disc
+  the course occluder and the cars the view draws (`CarVisual::occluder`, a
+  `race::CarOccluder`: the body's opaque LOD-0 triangles in its own frame, and each wheel a
+  closed cylinder where it stands, steered and on its suspension; `RaceScreen::glow_blocked`), as
+  GT3's depth test sees them. The grid is shifted each frame and averaged over 8 (`race::OcclusionHistory`,
+  one history per lamp of each car), or this frame's rays alone once the whole box is covered or clear. Glass drawn
+  with depth writes (or followed by a depth-only pass) hides the lamps behind it, and glass drawn without them does
+  not (`Occluder::add` leaves those primitives out), as GT3's depth test reads them. The halo is the flare system's 14-segment disc
   (`Flare::disc_mesh`, the sun disc's mesh) in the same batch as the glows, at the pulled
   point's depth (`ScreenBatch::Vertex::depth`), so the view's depth test hides it per pixel
   behind the scenery and the cars, as the GS's does; VR eyes test it with one ray at its centre. Seattle 69 lamps
@@ -2464,8 +2527,8 @@ by the course area):
   n = 0; a negative product: no glow) and the occlusion box's visibility at the test point;
   tail lamps never get it. Every kept record gets a halo (colour x gain x 0.5, not D or I);
   stretched (bar) lamps an elliptical one. No reversing lamps and no headlight switch exist.
-  The 10x10 depth-box occlusion test is a 3 x 3 ray grid here (`race::Occluder`: the course and
-  the drawn cars' bodies). The car lamps' streaks on wet roads
+  The 10x10 depth-box occlusion test is a 3 x 3 ray grid here (`race::Occluder`: the course;
+  `race::CarOccluder`: the drawn cars, wheels included). The car lamps' streaks on wet roads
   belong to the wet-road reflection (below).
 - **Wet-road reflection** (`race::WetRoad`; courses with a slot 9
   model: route5, route5_dry, route11 and their reverse layouts, three L_circle tests). After the

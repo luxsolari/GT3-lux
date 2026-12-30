@@ -97,18 +97,15 @@ then its device stays), and a named `device` stays. `wheel` with a named
 gamepad's set, `joy.*` to the wheel's, keys, mouse buttons and `tilt` to the
 keyboard's. The config still carries `preset` and `device` for older builds.
 
-When nothing player 1 has can drive the menus (no device and no keyboard to
-use, or nothing readable bound to Cross and Up / Down), the menus outside races
-(ours and the game's) read every connected controller with the gamepad layout's
-buttons and the keyboard with its default keys, as Settings does, so the game
-can't be left without a way back. Races always read each player's own controls.
+Settings accepts player 1's controls plus the default buttons on every
+connected gamepad and any default keys unused by player 1's menu bindings.
+For example, if you move W from Cross to D-pad Up, it only moves up. With
+player 1's keyboard disabled, all default keys work in Settings.
 
-Settings (every page, from our main menu or from the game's Key Configuration)
-also reads every connected controller with the gamepad layout's buttons and the
-keyboard with its default keys, besides player 1's own controls, so a choice or
-bindings that leave player 1 without a working controller can always be changed
-back. The game's menus and races follow the player's controls only, and nothing
-else reads while a binding is being captured.
+Other menus use the same fallback when the game can't detect a device with
+bindings for both Cross and vertical movement. This can happen on Android
+even while a physical keyboard is sending key presses. Races always use each
+player's own controls. While capturing a binding, Settings ignores other input.
 
 **Controllers in the background** (desktop; Settings → Controls, `[input]
 background`, off by default): controllers, wheels and joysticks keep driving
@@ -692,7 +689,7 @@ mode = auto            ; auto | on | off
 steering = buttons     ; buttons (Left / Right) | drag | tilt (roll the device like a wheel)
 pedals = position      ; position | area (touch pressure/size, where the screen reports it) | full
 pedal_min = 0.35       ; pressure at the bottom of a pedal (position mode)
-steer_range = 0.14     ; drag distance for full lock, fraction of the screen width
+steer_range = 0.14     ; drag distance for full lock, fraction of the 640-unit UI width
 look = drag            ; drag (a finger on the open screen looks around) | off
 tilt_range = 45        ; tilt steering: degrees of roll for full lock
 tilt_deadzone = 0.04   ; fraction of full lock
@@ -760,10 +757,14 @@ corners (`TouchControls::set_insets`, fed by `App::safe_area_window()`).
 `opacity`, `size`, `left_handed` and the custom layout are previewed live on
 the Settings → Touch page.
 
-The frontend's own screens (first-run setup, main menu, Developer options, Settings) are
-operated by tapping and dragging directly (tap a row, tab or button; drag a
-list to scroll; drag a slider; the Android back key goes back), so they use
-no on-screen controls (`TouchLayout::None`). `App::touch().safe_area()`
+The Revisited launcher, lists, settings, editors and pickers use the landscape menu layout.
+Tap a row or button directly, drag a list vertically, or drag a slider sideways. A tap on a
+moving list stops it. A canceled contact, focus loss or a change of screen cannot complete a tap.
+The Android back key goes back. These pages use `TouchLayout::None`. The last deliberate
+input selects the layout and prompts once active contacts are up. A mouse wheel scrolls the
+pane under the pointer. See `src/app/landscape.*` and `tests/test_landscape.cpp`.
+
+`App::touch().safe_area()`
 returns the part of the game area (`TouchControls::set_game_area`) that
 the visible controls leave free (the whole area when they are hidden), so HUDs can inset themselves,
 `App::touch().control_bounds()` lists the visible controls' drawn bounds (the
@@ -776,9 +777,9 @@ mouse (or a VR controller's pointer) focuses the item it hovers over, so one cli
 (a scrolling row such as the tune shop's parts holds still meanwhile; vertical scrolling
 lists, which centre the cursor's item, still take a tap to move and one to choose). In the arcade course, class and
 car pickers, tap an icon of the strip to move there and tap it again to choose; taps elsewhere
-on the left / right third step through the entries. The online lobby's pages work the same
-way: rows and tiles follow a hovering mouse, a finger's first tap focuses, "<" ">" and the
-footer's actions are buttons (docs/dev/ONLINE.md "Pickers").
+on the left / right third step through the entries. The Revisited lobby uses the same direct
+controls as the launcher. Select a car or course to inspect it, then use **Choose** to confirm
+(docs/dev/ONLINE.md "Pickers").
 
 On desktop the mouse cursor hides over the game's window after 2 seconds without mouse use
 (`App::idle_cursor`) and comes back with the next move, click or wheel turn; a touch doesn't

@@ -26,17 +26,13 @@ namespace {
 
 constexpr const char* kModId = "my_liveries";
 
-std::string ascii(const std::string& s) { return text::game_text_to_utf8(s, nullptr); }
-
 class NewLiveryScreen : public Screen {
 public:
-    TouchLayout touch_layout() const override { return done_ ? TouchLayout::None : TouchLayout::Menu; }
-    bool adaptive_ui() const override { return done_; }
-    // (The error page, like the done page, is our own: its footer's back is tapped.)
+    bool landscape_ui() const override { return true; }
     bool own_page() const { return done_ || !error_.empty(); }
     bool clickable(float x, float y) const override { return own_page() ? hits_.at(x, y) != nullptr : picker_.clickable(x, y); }
     void on_event(App&, const SDL_Event& e) override {
-        if (own_page()) pointer_.event(e);
+        if (own_page()) pointer_.event(e, true);
         else picker_.event(e);
     }
 
@@ -45,7 +41,7 @@ public:
         if (!error_.empty() && !done_) {
             bool back = app.menu().pressed(PadButton::Triangle) || app.menu().pressed(PadButton::Circle);
             for (const PointerInput::Action& a : pointer_.take())
-                if (a.kind == PointerInput::Action::Kind::Click && hits_.at(a.x, a.y)) back = true;
+                if (a.kind == MenuAction::Kind::Back || (a.kind == MenuAction::Kind::Click && hits_.at(a.x, a.y))) back = true;
             if (back) app.pop();
             return;
         }
@@ -60,10 +56,15 @@ public:
             else if (which == kAnother) done_ = false, picker_.show_groups(), message_.clear();
             else app.pop();
         };
-        for (const PointerInput::Action& a : pointer_.take())
-            if (a.kind == PointerInput::Action::Kind::Click)
-                if (const HitArea* h = hits_.at(a.x, a.y)) act(h->arg);
+        scroll_.tick(app.menu().dt());
+        for (const auto& a : pointer_.take()) {
+            if (scroll_.input(a)) continue;
+            if (a.kind == MenuAction::Kind::Back) return act(kBack);
+            if (a.kind == MenuAction::Kind::Click)
+                if (const auto* h = hits_.at(a.x, a.y)) return act(h->arg);
+        }
         const MenuInput& m = app.menu();
+        if (int d = m.vertical()) scroll_.jump(scroll_.offset() + 25 * float(d));
         if (m.pressed(PadButton::Cross) && !failed_) act(kOpen);
         else if (m.pressed(PadButton::Square)) act(kAnother);
         else if (m.pressed(PadButton::Triangle) || m.pressed(PadButton::Circle)) act(kBack);
@@ -77,27 +78,50 @@ public:
             return;
         }
         ui.clear();
-        ui.header("NEW LIVERY", "");
+        UiRect back;
+        const UiRect s = ui.safe();
+        const bool open = done_ && !failed_;
+        const float right = s.right() - (done_ ? 134 : 0) - (open ? 132 : 0);
+        menu_header(ui, "New livery", {}, &back, "Back", right);
+        hits_.add(back, 0, kBack);
         if (!error_.empty() && !done_) {
-            ui.text_center(150, error_, colors::kBad);
-            footer_actions(ui, "", {{"{Triangle}: back", kBack}}, hits_, 0, pointer_);
+            menu_message(ui, menu_body(ui), error_, true);
+            menu_footer(ui, "{Triangle} Back");
             return;
         }
-        const UiRect& S = ui.safe();
-        float y = S.y + 50;
-        for (const std::string& line : message_) {
-            ui.text(S.x + 20, y, Ui::clip(line, S.w - 40), failed_ ? colors::kBad : colors::kText);
-            y += 14;
+        const UiRect another{right, s.y, 134, ui.header_height()};
+        menu_button(ui, another, "Another car", failed_ || hovering(pointer_, another));
+        hits_.add(another, 0, kAnother);
+        if (open) {
+            const UiRect folder{another.right(), s.y, 132, ui.header_height()};
+            menu_button(ui, folder, "Open folder", true);
+            hits_.add(folder, 0, kOpen);
         }
-        std::vector<FooterAction> acts;
-        if (!failed_) acts.push_back({"{Cross}: open folder", kOpen});
-        acts.push_back({"{Square}: another car", kAnother});
-        acts.push_back({"{Triangle}: back", kBack});
-        footer_actions(ui, "", acts, hits_, 0, pointer_);
+        const UiRect body = inset(menu_body(ui), 12, 12);
+        std::vector<std::string> lines;
+        for (const auto& line : message_) {
+            if (line.empty()) lines.emplace_back();
+            for (auto& part : Ui::wrap(line, (body.w - 34) * Ui::kBodyEm / 17))
+                lines.push_back(std::move(part));
+        }
+        scroll_.layout(body, 24 * float(lines.size()) + 16, 24);
+        {
+            MenuClip clip(ui, body);
+            ui.fill(body.x, body.y, body.w, body.h, ui.palette().paper);
+            for (int i = 0; i < int(lines.size()); ++i) {
+                UiRect box = inset(scroll_.row(i), 12);
+                box.y += 8;
+                ui.label(box, lines[size_t(i)], 17, failed_ ? ui.palette().danger : ui.palette().text);
+            }
+            scroll_.draw(ui, true);
+        }
+        menu_footer(ui, failed_ ? "{Square} Another car    {Triangle} Back" :
+                                 "{Cross} Open folder    {Square} Another car    {Triangle} Back");
     }
 
 private:
     enum Act { kOpen, kAnother, kBack };
+    MenuScroll scroll_;
 
     void init(App& app) {
         init_ = true;
@@ -112,22 +136,21 @@ private:
         for (const data::Car& c : db_.cars()) {
             const std::string model = db_.model_of(c);
             if (model.empty() || !app.vfs()->exists("cars/day/" + model)) continue;
-            cars_.push_back({c.label, ascii(c.name.empty() ? c.label : c.name), model, -1, db_.mod_car(c.label) != nullptr, c.maker, 0, {}, {}, 0, {}});
+            cars_.push_back({c.label, text::game_text_to_utf8(c.name.empty() ? c.label : c.name, nullptr), model, -1, db_.mod_car(c.label) != nullptr, c.maker, 0, {}, {}, 0, {}});
         }
         std::sort(cars_.begin(), cars_.end(), [](const PickerCar& a, const PickerCar& b) { return a.name < b.name; });
         if (cars_.empty()) {
             error_ = "No cars on this disc";
             return;
         }
-        picker_.open(app, art_, db_, cars_, 0, 0, [](int, int) { return std::string(); });
-        picker_.show_groups();
+        picker_.open(app, art_, db_, cars_, -1, 0, {});
     }
 
     // The chosen car's template, into mods/my_liveries/liveries/<car>[-n]/.
     void write(App& app) {
+        scroll_.jump(0);
         done_ = true;
         failed_ = false;
-        message_.clear();
         const PickerCar& c = cars_[size_t(picker_.car())];
         int paint = picker_.paint();
         std::string colour;

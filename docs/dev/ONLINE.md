@@ -1,13 +1,12 @@
-# Online battle (i.LINK Battle over IP)
+# Online battle
 
-The original's arcade **i.LINK Battle** linked up to six PS2s with FireWire
-cables, one car per console. This reimplementation does not run the original
-program, so there is no i.LINK traffic to tunnel. The mode is rebuilt on our own
-netcode over UDP instead. Choosing i.LINK Battle in the arcade menu opens the
-online lobby (`src/app/online_lobby.*` with GT3's side, `src/app/screen_online.cpp`; also `gt3r --screen online`).
+Revisited runs its own multiplayer sessions over UDP. The disc's Arcade
+entry labelled **i.LINK Battle** is a shortcut to this lobby. There is no
+i.LINK implementation. The main menu and `gt3r --screen online` open the
+same page (`src/app/online_lobby.*` and GT3's `src/app/screen_online.cpp`).
 
 `gt3r --host` and `gt3r --join <code>` start in the lobby (over the title menu) with a session opened from its
-start page, as Create session (Host (IP) when no relay server is set) and Join with a code would
+start page, as Create session (Host a race when no relay server is set) and Join with code would
 (`LaunchSession`, `src/app/online_lobby.h`; any game on this engine reads the same two options). The host prints
 `Session code: ABCD-EFGH` (or `Hosting on port 47630 (LAN address ...)`) on standard output and in the log once it
 is known. Joining fills in the code on the start page, so a code the relay does not know is one Cross from editing.
@@ -83,7 +82,12 @@ same pad frames compute the same race. That would allow, later:
 
 Not built.
 
-## State (protocol 7)
+## State (protocol 8)
+
+GT3 0.11 and GT4 0.4 use protocol 8. It keeps protocol 7's race motion and changes
+the lobby messages. Both games require confirmation of a mod course. GT3 includes
+the wheel offer in the car descriptor. The relay matches major and minor game
+versions, so protocol 7 players stay on the GT3 0.10 and GT4 0.3 lines.
 
 A car's state is 133 bytes on the wire with three frames of history when one repeats,
 136 while steering (every frame different), at most 145. A race datagram carrying it is
@@ -126,6 +130,13 @@ newest, and a lost datagram loses no frame (what a lockstep game would need).
   dual-stack socket on it: there a dual-stack bind is not checked against IPv4 sockets,
   so a host on a port another program holds for IPv4 would hear none of its IPv4 guests.
   Name resolution goes through `getaddrinfo`, preferring IPv4.
+- `lookup.*`: a name looked up on a thread of its own. The lobby's start page looks up the relay
+  server's or the host's name this way before it opens the session, since a lookup can take half a
+  minute on a broken network. Meanwhile the page says what it waits for and takes only Back, which
+  gives up. The system's lookup cannot be stopped: the thread of one given up ends by itself and
+  nothing waits for it. An address in numbers opens at once. A side of the lobby hears of the session
+  once it is open (`session_opened`); a failed lookup leaves the start page with the reason.
+  `Session::join`, `host_via` and `join_code` given a name alone wait for it (scripted runs, tests).
 - `protocol.*`: the datagram format and messages (`Msg`). Every datagram is
   `"GT3N"`, protocol version, cumulative ack, then reliable messages
   (sequence numbered, resent until acked, delivered once in order) and
@@ -142,12 +153,15 @@ newest, and a lost datagram loses no frame (what a lockstep game would need).
   - **Settings:** course, laps, *ghost above* a round trip (default 150 ms;
     0 = always contact), the car rules ("Lobby car rules" below), then the allowed
     tire types (u16), tire wear (u8) and the car settings rule (u8), then the CPU cars
-    ("CPU cars" below), then the favorites rule (u8). An older host's message without the
-    tire fields reads as every tire type allowed, no wear and any settings; without the
-    last byte, as any car.
-  - **Capabilities.** Hello ends with a byte of what the game supports
-    (`net::kCaps`; bit 1 tire wear, bit 2 the favorites rule). Older games send none,
-    which reads as 0. The host refuses the start with tire wear on while a player's game
+    ("CPU cars" below), then the favorites rule (u8) and the mod course flag (u8).
+    A mod course adds its package hash, size and name ("Mod courses" below).
+    The mods byte keeps the mod car flag in bit 0. Bits 1–2 carry the host's [HUD overlay rule](../OVERLAYS.md#online-races)
+    (0 off, 1 player data only, 2 full, 3 treated as off). Older hosts send zero for both bits and
+    older readers mask bit 0. Load captures the rule for that race. Only a connected session in
+    the racing phase can use it. The host preference is `[online] hud_overlays` (`off`, `player` or `full`).
+  - **Capabilities.** Hello includes a byte of what the game supports
+    (`net::kCaps` with flags 1 for tire wear and 2 for the favorites rule).
+    The host refuses the start with tire wear on while a player's game
     lacks it ("Bob's game is too old for tire wear"): that game would race its car without
     wear. The same with the favorites rule on: that game would not hold its player to it.
   - **Race traffic (mesh).** Each Hello lists the client's LAN endpoints. The
@@ -170,13 +184,27 @@ newest, and a lost datagram loses no frame (what a lockstep game would need).
     estimate improves. Once racing, a change is eased in (the race clock runs
     at most 5% fast or slow) rather than jumping: over a long link the
     estimate moves by a few ms whenever the best sample leaves the window.
+  - **The start signal** (`start_delay.*`). Once everyone has loaded, the host sends Go with a
+    countdown start that lies ahead, so that every machine hears it first. The full delay is
+    1,500 ms. The host shortens it when the lobby showed every guest's link to be steady: a
+    direct link whose pings were all answered for 5 s, each within 20 ms or a quarter of the
+    average round trip. The delay is then 300 ms for a stall, two resends (1.5 round trips
+    each, 100 ms at least), half a round trip and 100 ms for the machines' frames, by the
+    slowest guest: 600 ms at 0 ms, 750 ms at 100, 1,100 at 200, 1,450 at 300. A guest that is
+    relayed, new, uneven, silent for 400 ms or slower at the start than in the lobby keeps the
+    full delay for everyone. Only the host decides, and the message is the same either way, so
+    any two versions race together.
+    Until a guest answers the signal, or the countdown starts, it gets another copy of it 60
+    times a second (unreliable, the message unchanged), so a lost one costs a frame.
+    A guest that hears the signal late still starts on the shared clock: it runs the
+    countdown steps it missed, 30 a frame at most, and shows that much less of the countdown.
 - Peers time out after 8 s of silence. Bye is sent on close.
 - `net::online()` is the session shared by the lobby and the race screen.
 
 ## Cars
 
-Each player's car travels as a `game::OnlineCar` descriptor (`src/game/net_car.*`;
-`CarInfo` messages, relayed by the host, also to players who join later):
+Each player's car travels as a version 2 `game::OnlineCar` descriptor
+(`src/game/net_car.*`). The host relays `CarInfo` to everyone, including late joiners.
 
 - **Disc car:** its database label.
 - **Garage car (GT Mode):** the base car, its 27 fitted part ids, the user
@@ -195,7 +223,8 @@ Each player's car travels as a `game::OnlineCar` descriptor (`src/game/net_car.*
 - **Arcade car:** a car of the arcade's class lists (database table 35, e.g.
   `nsx_s_zero_97_290`), with its base car. Every machine builds it as the arcade
   races it (`race::arcade_car_on`): the variant's parts with its arcade tyres for the
-  course (stage 10 "racing"; dirt courses stage 12). Road cars' arcade tyres
+  course (stage 10 "racing"; dirt courses stage 12). A variant based on a mod car
+  carries that car's package, donor and wheel offer too. Road cars' arcade tyres
   (`arc_normal`) equal their stock `normal` ones; race cars' `arc_racing` grip more
   than their stock tyres (GT-One: μ 1.70 against 1.59). A mod car chosen from an
   arcade class keeps the variant's settings and tyres when shared.
@@ -269,7 +298,7 @@ unpainted pictures left out, livery.ini written afresh. It travels like a mod ca
 (`offer_package` / `request_package` / `take_package`, through the host, in the lobby). Receiving
 (Settings → General → Other players' liveries, `[online] liveries = show | ask | off`, ask by default): the package is parsed and validated against this disc (its model and paint here, every
 picture keyed by one of that car's textures in that paint, PNGs within `Pack::kMaxSide`, at most
-16 MB and 64 files) and installed as `mods/downloaded_liveries/liveries/dl-<12 hash digits>/`, each
+64 files within the package limit) and installed as `mods/downloaded_liveries/liveries/dl-<12 hash digits>/`, each
 picture written as our own re-encoding of it (never the sender's bytes: the system's thumbnailers
 and media scan then only read our encoder's output).
 A mod car's livery (`mod:<label>`, flag 16) is checked against the installed copy of the car
@@ -323,15 +352,9 @@ players' cars from its own disc, so a car races only where it is the same car.
   `viper_gtsr_oreca_00` on PAL and NTSC-J). A descriptor with a digest builds on this disc's
   base car, and races when the digests match, drawn as this disc's base car
   (`game::online_car_base`); one without a digest is refused.
-- **Wire.** The digest trails the descriptor (32 bytes). Older games stop reading before it;
-  an older game's descriptor has none and is not compared. After the digest, and only
-  with one (without it, these bytes would read as the digest): a mod car's donor, and a
-  garage mod car's package (its hash and size, as a mod car's) and donor. 0.5.0 ignores
-  what follows the digest and reads the same car. A descriptor that ends at the digest
-  (an older game's) has no garage package and no donor (`net_car_digest_wire`).
-  For an arcade mod car, lobby flag 32 adds the package hash, size and donor after
-  any custom colour and livery. Older games ignore the offer and can still race
-  the arcade variant if they already have it (`net_car_arcade_mod_car`).
+- **Wire.** The 32-byte digest follows the wheel offers. A garage mod car's package and
+  donor follow the digest. For an arcade mod car, lobby flag 32 adds its package hash,
+  size and donor after any colour and livery (`net_car_digest_wire`, `net_car_arcade_mod_car`).
 
 What the discs build differently (`net_car_params_regions` with `GT3R_COMPARE_DISC`: every
 car, every arcade car, and every car with each of its upgrade parts alone, 9,962 builds):
@@ -397,7 +420,7 @@ against its own disc's GT Mode rules (`game::garage_setup_problem` in
 
 ## CPU cars
 
-The host can fill the grid's empty places with CPU cars (issue 128). The lobby's **Manage CPU cars** row
+The host can fill the grid's empty places with CPU cars (issue 128). The lobby's **CPU cars** row
 (**View CPU cars** for the other players) shows how many and their skill (Left / Right changes how many); Cross opens their page, an `OpponentGrid` as
 Quick race's custom race has it: how many, where the players start among them, a skill for all, then each car
 (Cross: its car page, any disc car or arcade car that meets the lobby's car rules; Left / Right: its skill).
@@ -454,13 +477,12 @@ Not done:
 
 ## The lobby and a game's side (`src/app/online_lobby.*`)
 
-The lobby's pages are in two parts. `OnlineLobby` (`src/app/online_lobby.*`) knows no game: the start page (create a
-session, join with a code, host or join by address, the name, the relay server), text entry on a keyboard or the game's
-own, the session's events, the status line, and the lobby page: the grid of players with their status and link, the
-RACE RULES panel with Course, Laps and Ghost cars, the YOUR CAR panel, the SESSION panel with Ready / Start and Remove a
-player, the course and car cards, and the detail line under them. It includes nothing of a game, of the app's `App` or of
-the race, so every game built on this engine builds it (with `menu_widgets.cpp`, `text_keyboard.cpp` and the UI files),
-and `gt3r_tests` builds it on its own (`tests/test_online_lobby.cpp`).
+`OnlineLobby` (`src/app/online_lobby.*`) owns the connection page, text entry, session events and lobby layout.
+The session header holds the code or address, readiness and the main action. The grid shows each player's
+vehicle, paint, status and link. A fixed viewport keeps the course and vehicle shortcuts, CPU controls and
+**Remove player** in place as players come and go. The game supplies its palette, preview renderers and rows.
+Controller and desktop show race rules and personal settings together. Touch uses two tabs and keeps separate
+step buttons. `gt3r_tests` exercises the shared UI without building a game's app (`tests/test_online_lobby.cpp`).
 
 A game's screen derives from it and fills in its side (virtuals in `online_lobby.h`):
 
@@ -540,24 +562,41 @@ forwards to the game's link (for example `https://example.org/join/gt3r/ABCD-234
 On Android the page should use Chrome's `intent://join/ABCD-2345#Intent;scheme=gt3r;end`
 form, as Chrome opens a custom scheme only from a tap.
 
-## Pickers (`src/app/lobby_pickers.*`, `src/app/online_pickers.*`)
+## Pickers
 
-The car page and the course page (`CarPages`, `CoursePages` in `lobby_pickers.*`) and the CPU cars' rows
-(`opponent_grid.*`) know no game: their pictures, paints, names, facts and sounds come from a `PickerSide`, so every game
-on this engine shows the same pages. A game without classes (`classes()` 0) has the makers' page alone. `online_pickers.*`
-is GT3's side, described here.
+The shared course page lives in `src/app/course_pages.*` and takes a `CourseSide`.
+The car page (`lobby_pickers.*`) and CPU grid (`opponent_grid.*`) use `PickerSide`.
+GT3 provides their pictures, paints, names, facts and sounds in `online_pickers.*`.
 
-Cross on the lobby's Change car row (or its car picture) opens the car page, on the Course row (host) the course
-page; Left / Right on the rows still step through the lists. Both follow GT3's arcade
-pickers with the disc's own art, loaded from the menu sets:
+The lobby keeps one active row. Up and Down skip headings and disabled
+rows. The host opens **Course** with Cross. Square opens **Change car**
+when editing is allowed. Start focuses **Ready** or **Start race** and
+Cross confirms through the normal readiness checks. L2 and R2 page a
+long grid independently of the selected setting. The preview shortcuts
+reuse the actions and locks of the corresponding rows.
 
-- The car page starts on one of two tile pages, switched with L1 / R1 or their tabs. It
-  opens on the page that lists the lobby's car.
-- Makers: GT Mode's dealers (`cd/cd` -> `cd/cd_<region>` in gt_mode.mbl; each `dealer<n>`
-  item links `cd/cd_<region>_<maker>`, its layer holds the maker's `logo<n>`, the region
-  page its `flag`), in the dealers' region order; the garage first. Makers without a
-  dealer use the tune shop's logo of the same name (ts/ts), else their name. Groups are
-  keyed by the maker name without spaces (the database has "CHEVROLET" two ways).
+In either picker, L2 or F opens **Find**. Accepting the edit updates only
+the result list. R2 clears it. The page retains the source index for each
+result so confirming a filtered row chooses the correct car or course.
+Up and Down browse, L1 and R1 jump ten in lists, and Cross accepts.
+Triangle cancels the course or goes back one level in **Change car**.
+
+- Quick race, custom races, editors, the lobby and CPU car selection
+  open the same index. It highlights the current maker or class and
+  shows the equipped car and paint above the list. Empty slots have
+  no current car. An event with a random color shows **Random paint**.
+- Opening a group shows its models. Left and Right change paint and
+  Start opens the paint list. For one model with several paints the
+  list shows paints immediately. Back from models or paints returns
+  to the index. Back on the index cancels. Cross on a model or paint
+  row confirms the choice and returns directly to the caller.
+  The header, right-click, Escape and Triangle use the same Back action.
+- The car picker can group by maker or class. Switch with L1 or R1, or choose
+  **Makers** or **Classes** in the header.
+- Makers: each maker under its name, in the order of GT Mode's dealer regions (`cd/cd` ->
+  `cd/cd_<region>` in gt_mode.mbl; each `dealer<n>` item links `cd/cd_<region>_<maker>`, its
+  layer holds the maker's `logo<n>`); the garage first, makers without a dealer last. Groups
+  are keyed by the maker name without spaces (the database has "CHEVROLET" two ways).
   Every disc and mod car, as the database builds it.
 - Classes: the arcade's class page (`ar/select_class`): Class C, B, A, S and rally cars
   with its `class_<x>_logo` art, then the garage (the page's `home_garage`). Every car is
@@ -578,54 +617,142 @@ pickers with the disc's own art, loaded from the menu sets:
     their own list's class; the misses sit near a boundary (the Silvia Spec R Aero, 4.96
     kg/PS, is listed in B).
   - The car page's specs give each car's class ("Class A, 4.6 kg/PS").
-- **Allowed cars only** (the switch at the top right, Square): only the cars the
-  lobby's rules allow, on both pages; tiles left empty are hidden. On by default. The
-  page and the switch are remembered (`[online] car_page`, `car_page_filter`).
-- Car page: the `<car>_mini` strip of `ar/select_car` (250 icons; mod cars in arcade mode
-  get theirs from the mod patches), the car turning under `menu/showroom_single.fbi`'s
-  lights (render/showroom.h, shared with the GT-mode menus) with the page's reflection
-  map and a floor reflection, loaded once the choice rests a few frames; the paint column
-  with each paint's colour and carcolor.sdb name; specs; the lobby's rule warning.
-- Course page: the course's still (stream/course.ipic) behind, `<course>_logo` and the
-  `<course>` map of `ar/select_course`, the `<course>_mini` strip, the length from the
-  arcade course lists. Courses without arcade art show their names.
-- Lobby: the course still beside the settings, the car's icon and paint chip in their
-  rows, a paint chip per player.
+- **Eligible** (Square) limits both views to cars allowed by the room. Empty
+  groups disappear. The lobby remembers the grouping and filter in `[online]`
+  under `car_page` and `car_page_filter`.
+- Open a group to browse its models. The detail pane shows the selected car,
+  its paint and its specifications. The chooser reports restrictions before
+  the player returns to the room.
+- The course picker lists courses alongside the selected layout's still,
+  map, logo and distance. Missing artwork leaves the list usable.
 
-**Pointers.** Every lobby page takes the mouse, touch and the VR controller's pointer
-(which `App::xr_pointer` sends as mouse events):
-- **Rows** (start page, lobby, rules) focus under a hovering mouse or VR pointer, and a
-  click acts as Cross. A finger has no hover: its first tap focuses, a second acts (as
-  in the game's menus).
-- The **"<" and ">"** around a value are buttons.
-- The **footer's actions** are buttons ("Cross: choose", "Triangle: back").
-- The right button goes back on the car, course and rules pages (not in the lobby:
-  that would leave the session).
-- **Text rows** (code, address, name, relay server) start typing on a click; a click
-  elsewhere finishes the text.
-- **In a VR headset, on a phone or tablet** a text row opens the game's own keyboard
-  (`app/text_keyboard.h`): no system keyboard opens over an immersive app, and the
-  controllers have no D-pad for the pad typing; a phone's keyboard covers the field, and
-  a controller that calls itself a keyboard keeps it closed (issue 471). A real keyboard
-  still types into the field. Its keys focus under the pointer and type on a click; the stick moves
-  between them (A types, X deletes, Menu finishes, B cancels). Paste adds the
-  clipboard's text.
-- A click on the **session code** copies it.
-- The **course picture** opens the course page (host).
-- **Car page:**
-  - Maker and class tiles focus under the pointer and open on a click.
-  - Strip icons move the cursor on the first click and choose on the second (as the
-    arcade pickers).
-  - The wheel and a drag along the strip move along it; the wheel over the paint
-    column changes the paint.
-  - Paint chips and the strip's arrows are buttons.
-- **Course page:** its strip, arrows and wheel work the same way.
-- **The mod car prompt** has Download / No buttons.
+**Pointer controls.** The lobby accepts touch, mouse and the VR controller's
+pointer. Tap a row to open it or use its step buttons. Drag lists vertically.
+**Use car** or **Use course** accepts the selection. **Back** returns to the previous
+page. Hosts can edit the grid and rules. **Copy** copies the session code.
+
+Text fields for name, code, address and relay server accept a hardware keyboard.
+The on-screen keyboard in `app/text_keyboard.h` keeps the field visible on a
+phone or in a headset. Tap its keys or use the directional controls to move
+between them. Prompts follow the active input.
+
+**Download prompts** offer Download and Skip for cars, wheels and liveries. A course offers Download and Leave lobby.
 
 Scripted screenshots: `GT3R_ONLINE="host,page=cars|makers|classes|courses|rules,..."`
 opens a page; `class=B`, `category=production|race`, `drive=FR`, `aspiration=na|turbo`,
 `maxps=300`, `stock=1` and `mods=0` set the host's rules. `GT3R_POINTER_SCRIPT` clicks
 through the pages (docs/dev/PLATFORMS.md "Pointer scripts").
+
+## Download limits
+
+Courses, cars, wheels and liveries each have a **128 MiB** limit on the complete serialized
+package, including headers. A transfer through the relay is limited to **32 MiB**.
+Joining by code can give a direct connection. Each guest in a lobby can have a different limit.
+
+`Session::package_limit(owner)` checks the guest's link to the host and the owner's link to
+the host (bit 2 of each player's Roster flags). Lobby downloads always go through the host,
+even when players have a direct link for race data. The sender checks the actual outgoing link
+before queuing chunks, and the receiver checks the incoming link and advertised size before
+allocating the download buffer. A relayed guest can confirm a matching installed course of
+any supported size. If a required course exceeds the link limit and is missing, the guest leaves
+with instructions to install it locally or connect directly. Optional packages over the limit
+use the same fallback as Skip.
+
+## Mod courses
+
+Both games advertise the selected mod course in the host's Settings, independently of the
+mod car rule. Every Settings message includes a one-byte mod course flag. When set, the
+next fields carry the SHA-256 of the package (a string), its byte count
+(u32) and its display name (a string). A guest with a matching course confirms it without
+downloading. Otherwise the player can download it from the host or leave the lobby. A local
+conflict or a failed check closes the connection with a reason. `GT3R_ONLINE` scripts can
+answer the prompt with `accept=1`.
+
+`game/course_package.*` uses the car package transport. The blob starts
+with three strings (`GTCRS1`, the label and the road digest), then the normalized course INI
+and its files in reference order, each prefixed with a u32 byte count. Named disc sources
+remain labels. For local sources the host converts glTF, takes only the slots a part uses
+and re-encodes pictures. The receiver assigns the paths under `inputs/` and `courses/` and
+builds the recipe in memory. GT3 checks the road, grid and scenery (`game/gt3_course_package.cpp`).
+GT4 also packages the separate driver data with a local base or road and includes its digest.
+The downloaded mod lives in `mods/dl-<first 12 hash digits>/`.
+
+After the rescan, the guest checks that the mounted course produces the advertised package
+and sends **CourseReady** (24, the hash). The host waits for every guest, including late
+joiners, before Load. Switching the mod course cancels a pending race start, stops sending
+the old course and clears confirmations. Protocol 8 requires this check on every client.
+
+## Bulk channel
+
+Packages (courses, cars, wheels, liveries) travel beside the reliable channel, never in it, so a lobby
+message does not wait for one (`src/net/bulk.*`; the session sends and receives for it).
+
+**Wire.** Protocol 8, all in unreliable messages between a guest and the host:
+
+| Message | Body |
+|---|---|
+| PkgRequest (18, reliable) | string SHA-256, u8 owner, u32 request number (1 and up, the asking game's own count) |
+| Piece (43) | u32 piece number, u32 mark, u32 request number, u32 package size, u32 offset, up to 1056 bytes |
+| Acknowledgment (44) | u32 next piece expected, u32 mark, u16 time held in 0.1 ms, then a bitmap: bit k is piece next + k |
+
+- Message 41 is not free: a game built on this engine uses it for its own race messages (TT Revisited).
+- Pieces are numbered from 0 per connection and direction, across packages. The receiver keeps up to 512
+  from the next expected one, and hands them over in order. Pieces of a request it gave up are skipped.
+- A piece sent again keeps its number and gets a new mark. An acknowledgment (at most one a poll) returns the
+  mark of the newest piece that arrived.
+- **Older games** send no request number and ignore ours. Whenever either side is one, the package
+  goes as PkgChunk messages on the reliable channel: 1000 bytes each, at most 24 unacknowledged.
+- The datagram with a piece is exactly as large as one with a PkgChunk, so a path that carries one carries the other.
+
+**Pace.** The sender keeps a window (23 to 512 pieces on their way, 23 at first) and spreads it over the round trip.
+- 23 pieces are as many bytes as the 24 chunks on the reliable channel. The window is never smaller, whatever the
+  network does, so a transfer is never held back more than on that channel.
+- It widens the window by a quarter each time it has seen the effect of the last one, until the round trip is
+  5 ms (plus the link's jitter) over the shortest of the connection: that is a queue on the way. Then it
+  shrinks the window by what is queued, and widens it by a few pieces at a time. After 5 s without a queue it
+  widens by a quarter again.
+- If the path itself gets longer, or another upload keeps the line full, that looks like a queue too: the window
+  stays at 23 pieces.
+- Loss alone does not slow it, up to 12 % of 200 pieces. More is a full link with a short queue: the window
+  shrinks by 30 %.
+- Transfers a host sends at once split the growth, and one slower than their average bears twice the queue before it
+  gives way, so they even out. They take turns at going first in each poll.
+- With no acknowledgment for 1.5 round trips and a little more, it starts over with 23 pieces, then waits up to a second
+  between attempts. A link that comes back within the 8 s time-out resumes where it was.
+- If no piece gets through for 4 s although the other side is heard, the sender leaves the bulk channel: what is missing,
+  and every later package of that connection, goes as PkgChunk messages. The receiver takes them for the same request.
+- All transfers together send at most 256 pieces in one poll.
+
+**What it never does.**
+- *Hold up the lobby:* each poll sends everyone's reliable messages, states and pings first.
+- *Run during a race:* from Load until the lobby returns, no piece is sent. The transfer goes on afterwards.
+- *Exceed the relay's lobby channel limit* (32,000 bytes/s, "Abuse protection" below): on a relayed connection
+  every datagram counts towards 30,000 bytes/s, and pieces only use what the lobby's messages leave.
+
+**Hostile peers.** A sender holds at most 512 pieces per connection as references to the package, a receiver
+at most 512 pieces of 1056 bytes. An acknowledgment counts only with the mark of a piece on its way. Marks are
+32 bits of a keyed SipHash, so someone who does not receive the pieces (a forged address) cannot acknowledge them,
+and draws 23 pieces about once a second. The receiver may subtract at most 50 ms of holding time,
+so it cannot hide a long queue. A peer with 2048 unacknowledged reliable messages is dropped, and a host
+fetches at most 256 packages for guests at once.
+
+**Measured** on a simulated network (60 polls a second, a 100 ms queue in the host's uplink; medians). "Chunks" is
+the reliable channel, which older games get. The lobby message is the average time a message of the host takes
+to reach a guest during the transfer.
+
+| Transfer | Chunks | Bulk channel | Lobby message, chunks | Lobby message, bulk |
+|---|---|---|---|---|
+| 32 MB, 50 Mbit/s, 50 ms round trip | 96.8 s | 12.0 s | 37 ms | 39 ms |
+| 32 MB, 50 Mbit/s, 150 ms | 250.7 s | 16.0 s | 88 ms | 88 ms |
+| 32 MB, 50 Mbit/s, 150 ms, 2 % lost | 333.9 s | 25.4 s | 162 ms | 92 ms |
+| 2 MB, 2 Mbit/s, 40 ms | 10.0 s | 9.0 s | 94 ms | 82 ms |
+| 8 MB to each of five guests, 10 Mbit/s, 50 ms | 40.0 s | 36.2 s | 80 ms | 68 ms |
+| 8 MB beside another upload, 10 Mbit/s, 50 ms | 58.4 s | 53.0 s | 132 ms | 124 ms |
+| 0.5 MB through the relay, 50 ms | 36.5 s | 18.6 s | 1231 ms | 37 ms |
+
+Tests: `net_bulk_*` (rates, loss, reordering, slow links, five guests on one uplink, outages, older games,
+the relay's limits, races, players leaving, another upload on the line, pieces that never get through, random
+networks against the reliable channel, forged, malformed and random messages); fuzz `bulk`.
 
 ## Mod cars
 
@@ -649,21 +776,27 @@ is a disc car here (`game::mod_download_offered`, tested in
 `net_car_garage_mod_car`):
 - donor here: the download is offered;
 - donor not here: the car is "not on this disc", and nothing is offered;
-- donor not known (an older game's descriptor): nothing is offered, and the
+- donor not known: nothing is offered, and the
   car races as a stand-in.
 
 **Download.** When the lobby allows mod cars and another player races one this
 machine lacks, over a donor it has, the lobby asks once per package: "Download it? It is checked,
 then added to your mods" (Cross / Circle; Circle = a stand-in car). This holds
-for a mod car chosen by maker, by arcade class or from the player's GT Mode
-garage. Each choice carries the package in its own descriptor ("Cars" above).
-If an older game sends a garage or arcade car without its package, players
-who lack the mod see "is not on this disc".
+for mod cars chosen from the car list, an arcade class or the player's GT Mode
+garage ("Cars" above).
 - The request goes to the host, which serves the package if it has it, or
   fetches it from the owner, verifies it, and keeps a copy for the next player.
-- Chunks are 1 KB on the reliable channel, at most 24 in flight per
-  connection. They only flow in the lobby. Once a player accepts a car
-  download, Ready and Start wait for it while that car is on the grid.
+  If the host accepts during or after forwarding, the installer and the send
+  queue share the same verified bytes.
+- The bytes travel on the bulk channel (above), only in the lobby. Once a player
+  accepts a car download, Ready and Start wait for it while that car is on the grid.
+- When the owner leaves before the host has it all, the download fails for everyone
+  waiting for it.
+- Before offering its own car, a machine builds and validates the package as
+  a receiver would (`build_mod_package`, then `validate_mod_package`); a car
+  that fails is not shared and the lobby says why (for example "[model]
+  tire_rear tires/rear.png: not a PNG of at most 2048 x 2048", or two names
+  that differ only in capitals), while the car still drives on its own copy.
 - On arrival: hash check, `parse_mod_package` and `validate_mod_package`
   against this machine's database. Then `install_mod_package` writes
   `mods/dl-<12 hash digits>/` (mod.ini with priority −100, so the user's own
@@ -679,9 +812,9 @@ who lack the mod see "is not on this disc".
   `net_mod_package_validation_disc`; fuzz `glb`, `json`.
 
 **Validation** (everything checked before anything is written or loaded):
-- **Structure:** magic, at most 9 files and 32 MB (the definition, up to
-  four bodies: the ones its menus and races draw, three pictures and a tire picture), per-type caps (`.ini`
-  64 KB, `.glb` 16 MB, `.png` 4 MB).
+- **Structure:** magic and up to 11 files. The definition can be up to 64 KiB. Each of the
+  three dealer pictures and three tire pictures can be up to 4 MiB. Up to four GLB bodies
+  share the remaining space in the package.
 - **Paths:** plain relative (letters, digits, `. _ -`, at most 3 levels, no
   `..`, absolute or hidden parts, no duplicates even by case).
 - **Allowed files:** exactly one `cars/<label>.ini`, otherwise only `.glb`
@@ -692,7 +825,13 @@ who lack the mod see "is not on this disc".
   0.2–20 (EV reductions are ~9), aero, grip 50–150 %, at most 64 raw pokes
   (whose offsets `add_mod_car` already bounds-checks).
 - **References:** the files it references are exactly the package's other
-  files.
+  files, no two of them differing only in capitals. A `[model] tire` beside
+  both `tire_front` and `tire_rear` is drawn by no tire, so it neither travels
+  nor counts.
+- **Older games** read neither `tire_front` nor `tire_rear`: a package with
+  either picture is one whose files they find the definition does not
+  reference, so they refuse it and their players see a substitute car. A car
+  without them builds the same package as before, with the same hash.
 - **Content:** PNGs at most 2048 × 2048, checked from the header before
   decoding, then decoded. The GLB must load, with embedded textures at most
   2048 × 2048 and at most 500,000 vertices.
@@ -713,13 +852,16 @@ car's own `[model] wheel`) shares the wheel as a mod car is shared: a **package*
 (`src/game/wheel_package.*`) whose SHA-256 is its identity, offered, requested and served
 through the host with the same calls (`offer_package` / `request_package` / `take_package`).
 
-- **What travels.** The car descriptor's garage layout cannot grow without older games refusing
-  the car, so the wheel goes in its own message, `CarExtra` (`game::OnlineCarExtra`: the wheel's
-  label, its package's hash and size), relayed and kept as `CarInfo` is. Older games ignore the
-  message: their players see the car on its own wheels, as before.
+- **Protocol 8.** Before the digest, `CarInfo` carries a count (u8, zero to two) and each
+  wheel's label, package hash and size (u32). A new car record replaces all previous offers.
+  Late joiners receive the same record.
+- **Selection.** A fitted wheel overrides both axles. Otherwise each axle offers its mod rim,
+  front first. The car definition and equipment still determine which rim goes where.
+  The receiver asks once for the missing packages together and checks each separately.
 - **The package:** `wheels/<label>.ini` written afresh (label, brand, rims, tile, sale, the
-  maker's logo, its `[shape]`) and the files it names: at most two `.glb` rims and two `.png`
-  pictures, 5 files and 32 MB in all. A rim that is the disc's own (`disc:<wheel>`) travels as
+  maker's logo and shape) and the files it names. The shared format carries the race and
+  menu rims, optional turning rim and two `.png` pictures, up to 6 files in all.
+  A rim that is the disc's own (`disc:<wheel>`) travels as
   its name only, and the receiver's disc must have it.
 - **Validation** (before anything is written): the structure as a car package's
   (`safe_package_path`, per-type caps, exactly one definition); the definition parses and names
@@ -727,14 +869,12 @@ through the host with the same calls (`offer_package` / `request_package` / `tak
   rims are on this disc; the files it names are exactly the
   package's others; rims and pictures pass `check_package_contents` (the car packages' checks:
   PNGs and GLB textures at most 2048 × 2048, at most 500,000 vertices).
-- **Download.** When the lobby allows mods, a player whose car is on a mod wheel this machine
-  lacks is asked about once per package ("…'s car is on mod wheels you don't have"; Circle
-  skips, and the car shows its own wheels). It installs as a car package does
+- **Download.** When the lobby allows mods, each accepted wheel installs as a car package does
   (`install_mod_package`: `mods/dl-<12 hash digits>/`, priority −100, every rim and picture our
   own encoding), so the wheel is then at this machine's wheel shop too.
 - **In the race** every other player's garage car wears its fitted wheel (`net_.wheel`; before,
   others' cars always showed their own wheels), a mod wheel's when it is installed here.
-- Tests: `mod_wheel_package`, `net_online_car_extra_wire`, `net_car_extra_reaches_everyone`.
+- Tests include `mod_wheel_package`, `net_online_car_wheel_wire` and `net_car_info_carries_wheels`.
   Measured on localhost: a garage R34 on a mod wheel (an 87 KB package) hosted, the joiner
   without the mod accepted it, installed it and raced the R34 on it.
 
@@ -743,7 +883,7 @@ through the host with the same calls (`offer_package` / `request_package` / `tak
 `tests/fuzz/fuzz.cpp` has a fuzz target for every reader that sees untrusted
 bytes:
 - **Mod car files:** `png`, `glb`, `json`, `mod_ini`, `package`.
-- **Network input:** `snapshot`, `online_car`, `rendezvous` (including
+- **Network input:** `snapshot`, `online_car`, `bulk` (pieces and acknowledgments), `rendezvous` (including
   VersionInfo and Error(UpdateRequired)), `relay_server` (datagrams into a
   `RelayServer` with min_online set, optionally with a valid cookie filled
   in; VersionQuery included), `versions` (version strings and the relay's
@@ -968,6 +1108,12 @@ wire format is in `src/net/rendezvous.*`.
   `pair_key(session token, a, b)`. The server only accepts that key with the
   token the host registered. A relayed connection is an ordinary connection
   whose datagrams travel as `"GT3R" + key + datagram` via the server.
+- **A lost announcement.** The server tells the host of a join once (Incoming), over UDP. A client that has tried the
+  host through the relay for 1 s without hearing a word looks the code up again, which makes a new join with its own
+  nonce, and punches with it. The silent connection goes on meanwhile and is kept if the host answers. Otherwise it moves
+  to the new join (straight to the host, or after another 2.5 s to the new relay channel) with the same Hello, after a Bye
+  on the old channel, so a host that did hear the first Hello has the player once. This repeats until the 8 s time-out of
+  the first attempt; a lookup the server refuses is the last one. Each lookup counts towards the server's join limits.
 - **Link slots:** a race whose pairs go through the relay reserves them when
   it starts; a full relay queues the lobby ("Link slots and the queue" below).
 - **Limits:** see "Abuse protection" below.
@@ -1086,9 +1232,9 @@ never use one.
   race larger than the whole relay, Reserve is refused ("the relay is busy: try
   again in a few minutes"). Each keepalive's answer carries the position and an
   estimated wait (the same estimate, in order).
-- **Lobby.** The host's Start race row then reads, for example, "Relay busy:
-  2nd in line, about 3 min - the race starts by itself", and Cross cancels
-  (Release). The roster carries the waiting state, so players see the same
+- **Lobby.** The header shows **Relay queue**. The host can use
+  **Cancel start** to release the reservation. The lobby shows the queue
+  position and estimated wait. The roster gives guests the same
   line. The wait is shown in minutes only when it is at least a minute and
   known. The race starts by itself when the grant arrives. A player who stops
   being ready cancels the wait. If the server never answers the Reserve (10 s),
@@ -1170,7 +1316,10 @@ no table may grow without bound.
   the IPs (no port) instead; the startup lines say which. With `--geoip` each tag
   is followed by the player's country (`a1b2c3d4 (BR)`, `??` when unknown), from
   DB-IP's [IP to Country Lite](https://db-ip.com) (CC BY 4.0), which
-  `tools/gt3r-relay/update-geoip.sh` fetches monthly. Nothing else is recorded, and
+  `tools/gt3r-relay/update-geoip.sh` fetches monthly. A reload (SIGHUP) reads the
+  list again only when the file has changed, on a thread of its own: races go on
+  meanwhile, and the old list answers until the new one is ready (or stays, when
+  the new one cannot be read). Nothing else is recorded, and
   nothing goes to disk. The systemd unit gives the relay its own journal
   (`journalctl --namespace=gt3r-relay`), capped at 1 GB
   (`journald@gt3r-relay.conf`), so it never pushes the system's logs out.
@@ -1302,8 +1451,8 @@ The relay's `release_url` may hold an `{asset}` placeholder
     0.10.0): the host needs to update".
 - Every released game shows the relay's text when a join fails ("Disconnected:
   ..."), so the rule needs no game update.
-- So min_online stays at the oldest release of the current online protocol
-  (protocol 6: 0.8.0; protocol 7: the first release with it). After a new x.y, players who have not updated keep
+- The first GT3 releases with protocols 6, 7 and 8 are 0.8.0, 0.10.0 and 0.11.0 respectively.
+  With min_online unchanged after a new x.y, players who have not updated keep
   racing each other; they are only kept out of lobbies of the other x.y.
 - An unknown version (0.0.0) matches any, like min_online 0.0.0.
 
@@ -1569,6 +1718,8 @@ at 100–200 links are the busy desktop, not the relay.
   - a lobby that waits for a full relay, starts by itself, cancels;
   - per-link traffic of a fully relayed six-player race
     (`net_relay_traffic_per_link`, the figures above).
+- Lost messages while joining by code (tests/test_net_join.cpp, `net_join_*`): each kind of message between player, host
+  and server lost once, a host whose answers are lost, a host that is never told, refusals and cancelling.
 - Versions: `net_version_compare` (the rules), `net_relay_version_query`
   (round trip, reply no larger than the query, no cookie, counted not logged,
   rate limited), `net_relay_min_online_enforced` (each state-creating request

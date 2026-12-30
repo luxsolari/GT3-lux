@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <mutex>
+#include <new>
 #include <unordered_set>
 
 namespace gt3r::data {
@@ -62,6 +63,12 @@ const std::array<int, 27> kCarPartTables = {
     14, 15, 16, 21, 17, 18, 19, 20, 28, 29, 23, 22,         // fw cl ps ls ge su ic mu ft rt ascc tcsc
     24,                                                      // always 0 on disc; probably the wheel slot
 };
+
+u64 part_id(const Car& car, TableId table) {
+    for (size_t i = 0; i < kCarPartTables.size(); ++i)
+        if (kCarPartTables[i] == int(table)) return car.parts[i];
+    return 0;
+}
 
 float Engine::curve_peak_ps() const {
     float best = 0;
@@ -292,7 +299,8 @@ struct CarDatabase::TirePictures {
     };
     std::mutex mutex;
     std::map<std::string, Picture> pictures;
-    std::map<std::string, std::vector<std::string>> pending; // host path -> warning prefixes, one per car
+    // host path -> (warning prefix, what is drawn instead), one per car and key
+    std::map<std::string, std::vector<std::pair<std::string, std::string>>> pending;
     std::deque<Picture*> decoded;
     size_t bytes = 0;
 
@@ -305,7 +313,7 @@ struct CarDatabase::TirePictures {
             p.texture = std::make_shared<const scene::Texture>(tire_picture(*png));
         } catch (const std::exception& e) {
             p.problem = e.what();
-            LOG_WARN("Mod car tire picture %s: %s; the donor's tires are drawn", path.c_str(), e.what());
+            LOG_WARN("Mod car tire picture %s: %s; not drawn", path.c_str(), e.what()); // (mod_car_warnings says what is)
             return p;
         }
         // The Mods screen checks every file. Keep a bounded set of pictures, even for a folder full of
@@ -323,10 +331,11 @@ struct CarDatabase::TirePictures {
     }
 };
 
-std::shared_ptr<const scene::Texture> CarDatabase::mod_car_tire(const ModCar& car) const {
-    if (car.tire.empty() || !mod_tires_) return {};
+std::shared_ptr<const scene::Texture> CarDatabase::mod_car_tire(const ModCar& car, int axle) const {
+    const std::string& path = axle < 0 ? car.tire : axle == 0 ? car.tire_front : car.tire_rear;
+    if (path.empty() || !mod_tires_) return {};
     std::lock_guard lock(mod_tires_->mutex);
-    return mod_tires_->load(car.tire).texture;
+    return mod_tires_->load(path).texture;
 }
 
 const std::vector<std::string>& CarDatabase::mod_car_warnings() const {
@@ -335,17 +344,25 @@ const std::vector<std::string>& CarDatabase::mod_car_warnings() const {
     for (const auto& [path, prefixes] : mod_tires_->pending) {
         const auto& p = mod_tires_->load(path);
         if (!p.texture)
-            for (const auto& prefix : prefixes)
-                mod_car_warnings_.push_back(prefix + p.problem + "; the donor's tires are drawn");
+            for (const auto& [prefix, instead] : prefixes) mod_car_warnings_.push_back(prefix + p.problem + "; " + instead);
     }
     mod_tires_->pending.clear();
     return mod_car_warnings_;
 }
 
-void CarDatabase::add_mod_car(ModCar m, const std::string& tire_name) {
-    if (!m.tire.empty()) {
+void CarDatabase::add_mod_car(ModCar m, const std::array<std::string, 3>& tire_names) {
+    const std::pair<const char*, const std::string*> keys[3] = {{"tire", &m.tire}, {"tire_front", &m.tire_front}, {"tire_rear", &m.tire_rear}};
+    for (size_t k = 0; k < 3; ++k) {
+        const std::string& path = *keys[k].second;
+        if (path.empty()) continue; // (an unused `tire` has no path: add_mod_car leaves it out)
         if (!mod_tires_) mod_tires_ = std::make_shared<TirePictures>();
-        mod_tires_->pending[m.tire].push_back(m.file + ": [model] tire " + tire_name + ": ");
+        // What the tires it was for wear instead: an axle's own picture leaves that axle on `tire`'s when there is one,
+        // and `tire` covers only the axles without their own.
+        const bool front = k == 1 || (k == 0 && m.tire_front.empty()), rear = k == 2 || (k == 0 && m.tire_rear.empty());
+        const char* instead = k > 0 && !m.tire.empty() ? "that axle's tires wear [model] tire"
+                              : !rear ? "the donor's front tires are drawn"
+                              : !front ? "the donor's rear tires are drawn" : "the donor's tires are drawn";
+        mod_tires_->pending[path].push_back({m.file + ": [model] " + keys[k].first + " " + tire_names[k] + ": ", instead});
     }
     for (ModCar& x : mod_cars_)
         if (x.label == m.label) {
@@ -355,13 +372,73 @@ void CarDatabase::add_mod_car(ModCar m, const std::string& tire_name) {
     mod_cars_.push_back(std::move(m));
 }
 
+namespace {
+// A mod course's recipe, tried as a race would load its course: what keeps it from being built, or its file from being
+// raced on. A recipe with a course .glb takes long to build, and every screen that lists courses loads a database: the
+// answer is kept while the recipe's files, the disc, the mods that are on and the language stay as they are.
+struct RecipeCheck {
+    std::string state; // Vfs::kStateFile
+    HostSources sources;
+    std::string not_built, not_raced; // empty: fine
+};
+
+// (Running out of memory is thrown: it says nothing about the file.)
+std::string course_file_error(const Bytes& data, const std::string& id) {
+    try {
+        track::Track::from_course_file(data, id);
+        const course::CourseFile cf = course::CourseFile::parse(data);
+        const ByteSpan scenery = cf.section(data, course::kSlotScenery);
+        if (scenery.empty() || !gtm1::Gtm1::is_gtm1(scenery)) throw FormatError("no GTM1 scenery");
+        gtm1::Gtm1::parse(scenery);
+    } catch (const std::bad_alloc&) {
+        throw;
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+    return {};
+}
+
+// (`file` is the recipe's INI, `ini` read from it, `sources` that read.)
+RecipeCheck check_recipe(const std::string& file, const HostSources& sources, const IniDocument& ini, const std::string& id,
+                         const std::string& root, const CarDatabase::Reader& read) {
+    static std::mutex mutex;
+    static std::map<std::string, RecipeCheck> checks; // by the INI's path
+    const std::optional<Bytes> state = read(Vfs::kStateFile); // (none: not a Vfs's reader)
+    RecipeCheck c;
+    if (state) {
+        c.state.assign(state->begin(), state->end());
+        std::lock_guard lock(mutex);
+        if (const auto it = checks.find(file); it != checks.end() && it->second.state == c.state && it->second.sources.unchanged()) return it->second;
+    }
+    c.sources = sources;
+    try {
+        const HostSources::Scope scope(c.sources);
+        c.not_raced = course_file_error(build_mod_course_recipe(ini, id, root, read), id);
+    } catch (const std::bad_alloc& e) { // (not kept: tried again next time)
+        c.not_built = e.what();
+        return c;
+    } catch (const std::exception& e) {
+        c.not_built = e.what();
+    }
+    if (state) {
+        std::lock_guard lock(mutex);
+        checks[file] = c;
+    }
+    return c;
+}
+} // namespace
+
 bool CarDatabase::load_mod_course_file(const std::string& file, const Reader& read) {
     auto fail = [&](const std::string& why) {
         LOG_WARN("Mod course %s: %s", file.c_str(), why.c_str());
         add_mod_car_error(file + ": " + why);
         return false;
     };
-    const std::optional<IniDocument> ini = course::load_course_ini(file);
+    HostSources sources;
+    const std::optional<IniDocument> ini = [&] {
+        const HostSources::Scope scope(sources);
+        return load_recipe_ini(file);
+    }();
     if (!ini) return fail("cannot read");
     std::string id = file.substr(file.find_last_of('/') + 1);
     id.resize(id.size() - 4);
@@ -376,8 +453,7 @@ bool CarDatabase::load_mod_course_file(const std::string& file, const Reader& re
     const std::string root = file.substr(0, file.find_last_of('/', file.find_last_of('/') - 1) + 1);
     // The course file: found where a race looks for it, and loaded as a race loads it; a recipe's built as the Vfs
     // builds it for the race (vfs.h).
-    std::optional<Bytes> data;
-    std::string path;
+    std::string path, unfit; // (why the file cannot be raced on)
     const bool recipe = course::is_course_recipe(*ini);
     course::CourseConditions conditions;
     course::CourseWeather weather;
@@ -389,15 +465,22 @@ bool CarDatabase::load_mod_course_file(const std::string& file, const Reader& re
     if (recipe) {
         try {
             conditions = course::course_conditions(*ini);
-            data = build_mod_course_recipe(*ini, id, root.empty() ? "." : root.substr(0, root.size() - 1), read);
-            path = "the recipe";
+            const RecipeCheck c = check_recipe(file, sources, *ini, id, root.empty() ? "." : root.substr(0, root.size() - 1), read);
+            if (!c.not_built.empty()) throw FormatError(c.not_built);
+            path = "the recipe", unfit = c.not_raced;
         } catch (const std::exception& e) {
             return fail(std::string("recipe: ") + e.what());
         }
     } else {
+        std::optional<Bytes> data;
         for (const char* dir : {"courses/US/", "courses/", "courses/UK/", "courses/EU/", "courses/JP/"})
             if ((data = read(path = dir + id))) break;
         if (!data) return fail("no course file: put it at files/courses/US/" + id);
+        try {
+            unfit = course_file_error(*data, id);
+        } catch (const std::bad_alloc& e) {
+            unfit = e.what();
+        }
     }
     // The course's category (its tires; Course::surface): 0 tarmac, 1 wet, 2 dirt. Its own surface, else its base
     // course's, else tarmac; then the road's condition (a dry road makes a wet course tarmac).
@@ -408,15 +491,7 @@ bool CarDatabase::load_mod_course_file(const std::string& file, const Reader& re
         if (category == 2) return fail(own_surface ? "surface = dirt and road = wet: a course is one or the other" : "road = wet on a dirt course: a course is one or the other");
         category = 1;
     } else if (conditions.wet && category == 1) category = 0;
-    try {
-        track::Track::from_course_file(*data, id);
-        const course::CourseFile cf = course::CourseFile::parse(*data);
-        const ByteSpan scenery = cf.section(*data, course::kSlotScenery);
-        if (scenery.empty() || !gtm1::Gtm1::is_gtm1(scenery)) throw FormatError("no GTM1 scenery");
-        gtm1::Gtm1::parse(scenery);
-    } catch (const std::exception& e) {
-        return fail(path + " is not a course file the game can race on (" + e.what() + ")");
-    }
+    if (!unfit.empty()) return fail(path + " is not a course file the game can race on (" + unfit + ")");
     const std::string name = ini->get("course", "name").value_or(id);
     // The disc's first record, with this course's key, surface, label and name.
     const ByteSpan first = table(TableId::Course).records[0];

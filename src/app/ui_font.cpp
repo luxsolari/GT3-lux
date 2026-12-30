@@ -138,7 +138,7 @@ struct SystemFont {
 
 std::deque<SystemFont> system_font_list() {
     std::deque<SystemFont> l;
-    const auto add = [&](std::string path, u8 scripts) {
+    [[maybe_unused]] const auto add = [&](std::string path, u8 scripts) { // (no system fonts listed on iOS)
         l.emplace_back().path = std::move(path);
         l.back().scripts = scripts;
     };
@@ -229,7 +229,6 @@ struct Source {
     // Its glyph in its atlas.
     int key() const { return which == FontFace::System ? system_key(system, glyph) : glyph; }
 };
-Source source(FontFace f, u32 cp);
 
 // Next code point of UTF-8 `s` at `i` (advances `i`); malformed -> '?'.
 u32 next_cp(std::string_view s, size_t& i) {

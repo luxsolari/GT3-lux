@@ -29,7 +29,7 @@ layout(set = 3, binding = 0) uniform LightingUBO {
     vec4 sun_dir_view;  // xyz: normalized toward sun (view), w: wet_road (0 or 1)
     vec4 sun_color;     // rgb: linear sun radiance, w: has_env_cube (0 or 1)
     vec4 sky_color;     // rgb: linear sky dome zenith color, w: light_count
-    vec4 horizon_color; // rgb: linear ground bounce color, w: sun_softness
+    vec4 horizon_color; // rgb: linear ground bounce color, w: unused
     vec4 flags;         // x: enable_pbr, y: enable_shadows, z: enable_dyn_lights, w: enable_atmo
     vec4 light_pos[kMaxLights]; // xyz: world pos, w: range (m)
     vec4 light_dir[kMaxLights]; // xyz: world spot aim dir, w: cos_outer (<= -1.5 = point light)
@@ -41,6 +41,14 @@ layout(set = 3, binding = 0) uniform LightingUBO {
 
 const float kPi = 3.14159265;
 
+// The ray tracing mode. The NO_RT build, for frames without ray tracing, has it fixed at 0: the compiler drops the code
+// for the ray-traced inputs, and the picture is the same as with rt_info.x at 0.
+#ifdef NO_RT
+#define RT_MODE 0.0
+#else
+#define RT_MODE u.rt_info.x
+#endif
+
 vec3 srgb_to_lin(vec3 c) {
     return pow(max(c, vec3(0.0)), vec3(2.2));
 }
@@ -49,15 +57,6 @@ float linearize_depth(vec2 uv) {
     float z = texture(u_depth, uv).r;
     if (z <= 1e-7) return 10000.0;
     return u.proj[3][2] / max(z + u.proj[2][2], 1e-7);
-}
-
-// An integer (PCG) hash of the pixel: no diagonal stripes.
-float hash21_pcg(vec2 p) {
-    uvec2 q = uvec2(ivec2(p)) * uvec2(1597334673u, 3812015801u);
-    uint n = (q.x ^ q.y) * 1597334673u;
-    n = (n ^ (n >> 16u)) * 2246822519u;
-    n = n ^ (n >> 13u);
-    return float(n & 0x00FFFFFFu) * (1.0 / 16777216.0);
 }
 
 // Hash and value noise for the road's grain normals and roughness, in world space.
@@ -97,10 +96,6 @@ float d_ggx_alpha(float ndh, float a) {
     float a2 = max(a * a, 1e-5);
     float d = (ndh * ndh) * (a2 - 1.0) + 1.0;
     return a2 / (kPi * d * d + 1e-6);
-}
-
-float d_ggx(float ndh, float rough) {
-    return d_ggx_alpha(ndh, rough * rough);
 }
 
 float g_smith_ggx(float ndv, float ndl, float rough) {
@@ -191,7 +186,8 @@ float eval_headlight_cookie(vec3 neg_L, vec3 bdir) {
 
 // Adaptive depth/normal-weighted bilateral gather for RT per-light visibility bitmasks:
 // - Fast path (~90% of pixels away from shadow edges): when all 2x2 neighbor masks match, skip all
-//   depth/normal fetches and per-light weight loops (the result is the same as the full filter's).
+//   depth/normal fetches and per-light weight loops (the 2x2 filter's result; on cars the 3x3 one's outer
+//   taps are not looked at).
 // - Shadow edges: 9-tap (3x3) Gaussian bilateral on cars (keeps thin wings alias-free), 4-tap (2x2) elsewhere.
 bool gather_rt_light_vis(vec2 uv, float cd, vec3 cn, bool is_car,
                          out uvec2 uniform_mask, out uvec2 masks[9], out float weights[9],
@@ -345,11 +341,10 @@ void main() {
     vec3 N_world = normalize(mat3(u.inv_view) * N_view);
 
     // With ray tracing on (rt_info.x >= 0.5) the materials take their ray-traced tuning; off, the pass is as without it.
-    bool rt_on = u.rt_info.x >= 0.5;
+    bool rt_on = RT_MODE >= 0.5;
     // (a floor just above black: a higher one turns asphalt, foliage and shaded walls one flat grey under lamps)
     vec3 albedo = max(srgb_to_lin(alb_tex.rgb), vec3(0.002));
     bool is_road      = (mat_class > 0.25 && mat_class < 0.65);
-    bool is_car_matte = (mat_class >= 0.65 && mat_class < 0.95);
     bool is_car_paint = (mat_class >= 0.95 && mat_class < 1.5);
     bool is_car_glass = (mat_class >= 1.5);
     bool is_car       = (mat_class >= 0.65);
@@ -383,7 +378,7 @@ void main() {
 
             float raw_sh = smoothstep(0.01, 0.92, 1.0 - sun_vis);
             // In full shade (tunnels, roofs) the sun's shadow fades to 0.08 on course/road; cars keep full RT self-shadowing.
-            float tree_fade = (u.rt_info.x >= 0.5 && is_car) ? 1.0 : mix(0.08, 1.0, smoothstep(0.05, 0.85, sun_atten));
+            float tree_fade = (RT_MODE >= 0.5 && is_car) ? 1.0 : mix(0.08, 1.0, smoothstep(0.05, 0.85, sun_atten));
             float in_shadow = raw_sh * smoothstep(0.02, 0.20, ndl_sun) * tree_fade;
 
             if (in_shadow > 0.001) {
@@ -416,7 +411,7 @@ void main() {
         }
         // Per-pixel back-face shading terminator on cars when RT is active: deepens surfaces facing away from the sun
         // toward cool sky fill so cars read as sculpted per-pixel geometry instead of flat Gouraud vertex lighting.
-        if (u.rt_info.x >= 0.5 && is_car && !is_car_glass && ndl_sun < 0.25) {
+        if (RT_MODE >= 0.5 && is_car && !is_car_glass && ndl_sun < 0.25) {
             float back_w = smoothstep(0.25, -0.35, ndl_sun) * 0.34;
             vec3 sky_tint = clamp(u.sky_color.rgb * 1.1 + vec3(0.14, 0.18, 0.26), vec3(0.20), vec3(0.90));
             float l_sky = max(dot(sky_tint, vec3(0.2126, 0.7152, 0.0722)), 0.1);
@@ -428,7 +423,7 @@ void main() {
     // 3. The sun's specular and environment/RT reflections. The scene already holds the diffuse light and the
     //    game's own reflections, so this adds only a bounded highlight (a sun disc of finite size, a roughness
     //    floor, a colorless clearcoat): bright liveries get a crisp glint, not a glow.
-    bool do_rt_refl = (u.rt_info.x >= 1.5);
+    bool do_rt_refl = (RT_MODE >= 1.5);
     if (u.flags.x > 0.5) {
         float ndv = clamp(dot(N_world, V_world), 0.0, 1.0);
         if (is_car_paint) {
@@ -514,7 +509,7 @@ void main() {
     //    - headlights blocked by the cars between the light and the surface
     int n_lights = int(u.sky_color.w + 0.5);
     int n_cars_occ = int(u.sh_info.z + 0.5);
-    bool do_rt_light_sh = (u.rt_info.x >= 0.5);
+    bool do_rt_light_sh = (RT_MODE >= 0.5);
     if (u.flags.z > 0.5 && n_lights > 0) {
         uvec2 lmask = texelFetch(u_light_mask, ivec2(gl_FragCoord.xy) >> 5, 0).xy;
         if ((lmask.x | lmask.y) != 0u) {
@@ -620,7 +615,6 @@ void main() {
                 if (rt_vis_fast) {
                     uint wv = (word == 0) ? rt_vis_uniform.x : rt_vis_uniform.y;
                     if ((wv & bmask) == 0u) continue;
-                    occ = 1.0;
                 } else {
                     float vis_acc = 0.0;
                     for (int k = 0; k < 9; ++k) {
@@ -696,16 +690,16 @@ void main() {
             }
         }
         if (do_rt_light_sh) {
-            // Physically-based energy ceiling: keep non-emissive diffuse (base + dynamic lights) strictly below the
-            // 1.0 linear bloom / ICtCp chroma-fade knee across ALL surfaces (cars, walls, barriers, road) so bright
-            // headlights and stacked streetlamps never wash out liveries or concrete walls, while preserving existing
-            // emissive cores (already > 1.0 in hdr) and allowing tight specular glints (dyn_spec) to sparkle cleanly.
+            // Soft rolloff of the dynamic lights' diffuse on every surface (cars, walls, barriers, road), toward the
+            // 1.0 linear bloom / ICtCp chroma-fade knee, so bright headlights and stacked streetlamps do not wash out
+            // liveries or concrete walls. Bases at 1.15 or more (emissive cores) are left as they are; specular glints
+            // (dyn_spec) have their own knee below.
             float base_l = dot(hdr, vec3(0.2126, 0.7152, 0.0722));
             float add_l  = dot(dyn_diff, vec3(0.2126, 0.7152, 0.0722));
             if (add_l > 1e-5 && base_l < 1.15) {
                 float knee = is_car ? 0.68 : 0.72;
                 float room = max(knee - base_l, 0.06);
-                // Smooth asymptotic rolloff keeping base + dyn_diff strictly below ~0.92 linear (hue-preserving).
+                // Smooth asymptotic rolloff, one scale for all three channels (hue-preserving).
                 float mapped_add = room * (add_l / (add_l + room * 0.85)) + 0.14 * (1.0 - exp(-add_l / max(room, 0.15)));
                 dyn_diff *= min(mapped_add / add_l, 1.0);
             }

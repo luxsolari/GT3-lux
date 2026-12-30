@@ -24,6 +24,7 @@
 // `livery_package`), and the reason other players' liveries are asked about first by default.
 
 #include "base/bytes.h"
+#include "net/package_limits.h"
 #include "scene/model.h"
 
 #include <functional>
@@ -52,13 +53,13 @@ struct LiveryPackage {
     std::vector<File> files;
 };
 
-constexpr size_t kMaxLiveryBytes = 16u << 20;
+constexpr size_t kMaxLiveryBytes = net::kMaxPackage;
 constexpr size_t kMaxLiveryFiles = 64;
 // The mod downloaded liveries install into, as liveries/dl-<first 12 hash digits>/.
 inline constexpr const char* kDownloadedLiveriesMod = "downloaded_liveries";
 
 // The package of an installed livery (`p` with pictures), from this disc's car (a mod car's: from `db`); nullopt with
-// *error when the car or a picture cannot be read, or nothing is painted.
+// *error when the car cannot be read or nothing is painted (a picture that cannot be read is left out, as the game does).
 std::optional<Bytes> build_livery_package(const race::CustomPaint& p, const Vfs& vfs, std::string* error = nullptr,
                                           const data::CarDatabase* db = nullptr);
 

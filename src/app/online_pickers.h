@@ -2,11 +2,11 @@
 
 // GT3's side of the car and course pages (app/lobby_pickers.h; docs/dev/ONLINE.md "Pickers"), with the disc's own art:
 //
-//   Car: the maker page has GT Mode's dealers (the makers' logos and flags by region, as cd/cd_<region> shows them), the class
-//   page the arcade's classes C, B, A, S and rally cars with ar/select_class's logos; the cars are shown as the arcade car page
-//   shows them: the strip of "<car>_mini" icons (ar/select_car), the car turning in the arcade showroom
-//   (menu/showroom_single.fbi, the page's reflection map) and the paints (carcolor.db / carcolor.sdb).
-//   Course: the arcade course page: the course's still (stream/course.ipic), its logo and map, the "<course>_mini" icons.
+//   Car: the maker page lists the makers by name in the order of GT Mode's dealer regions (cd/cd_<region>), the
+//   class page the arcade's classes C, B, A, S and rally cars with ar/select_class's logos; a maker's cars are a list
+//   of names, the chosen car turning in the arcade showroom (menu/showroom_single.fbi, the page's reflection map), its
+//   "<car>_mini" icon (ar/select_car) while the model loads or without 3D, and the paints (carcolor.db / carcolor.sdb).
+//   Course: the course's still (stream/course.ipic), its map and logo.
 //
 // Entries without disc art (courses the arcade lists lack, mod cars outside arcade mode) are drawn as text.
 
@@ -33,9 +33,10 @@ namespace game {
 struct CarFacts;
 class GtData;
 }
+namespace text {
+class JisTable;
+}
 
-// How many cars a course's start grid holds (its road's grid slots, as the race reads them), 0 when it cannot be read.
-int course_grid_size(const Vfs& vfs, const std::string& course);
 // The most cars one of our own races (Quick race's custom race, mod events, online) holds on a course: kMaxFieldCars where
 // the course has a start grid and racing lines (the places past its grid are made along its main line,
 // race::FieldConfig::made_grid), else its grid's slots; 0 when it cannot be read.
@@ -44,7 +45,11 @@ int course_field_size(const Vfs& vfs, const std::string& course);
 // A course's lap length (metres; its road's header), 0 when its file cannot be read. (The event creator's point-to-point
 // sections are shown in its metres.)
 float course_lap_length(const Vfs& vfs, const std::string& course);
+// The distance printed on the arcade course cards. No road load while scrolling.
+u32 arcade_course_length(const game::GtData& data, const std::string& label);
 
+// The database's cars this disc has a model for added to `cars`, sorted by name among themselves ("(mod)" after a mod car's).
+void add_disc_cars(App& app, const data::CarDatabase& db, const text::JisTable& jis, std::vector<PickerCar>& cars);
 // The arcade's class lists added to `cars` (the car page's classes: the cars as the arcade races them), every car of them,
 // nothing locked. Labels this disc's region lacks cannot be built and are left out.
 void add_arcade_cars(App& app, const data::CarDatabase& db, const game::GtData& gd, std::vector<PickerCar>& cars);
@@ -58,18 +63,15 @@ class PickerArt {
 public:
     PickerArt();
     ~PickerArt();
+    void clear(); // reload the menus and stills after installing a course
     PickerArt(const PickerArt&) = delete;
     PickerArt& operator=(const PickerArt&) = delete;
     // Rectangles in UI units; the art is fitted (aspect kept) and centred. False when
     // there is no art for the name.
     bool car_icon(App& app, const std::string& car, const SDL_FRect& dst, float alpha = 1, float bright = 1);
-    bool has_car_icon(App& app, const std::string& car);
-    // The maker's logo from GT Mode's dealers (a tuner's from the tune shop).
-    bool maker_logo(App& app, const std::string& maker, const SDL_FRect& dst, float alpha = 1);
     // The dealer region of a maker (0 Japan, 1 USA, 2 Germany, ... as GT Mode lists them;
-    // -1 = none) and the region's flag.
+    // -1 = none).
     int maker_region(App& app, const std::string& maker);
-    bool region_flag(App& app, int region, const SDL_FRect& dst, float alpha = 1);
     bool course_icon(App& app, const std::string& course, const SDL_FRect& dst, float alpha = 1);
     bool course_map(App& app, const std::string& course, const SDL_FRect& dst, float alpha = 1);
     bool course_logo(App& app, const std::string& course, const SDL_FRect& dst, float alpha = 1);
@@ -123,7 +125,8 @@ public:
     using Result = CarPages::Result;
     // `art`, `cars` and `db` must outlive the picker while it is open (CarPages::open).
     void open(App& app, PickerArt& art, const data::CarDatabase& db, const std::vector<PickerCar>& cars, int selected,
-              int paint, std::function<std::string(int, int)> note, std::function<bool(int)> allowed = {});
+              int paint, std::function<std::string(int, int)> note, std::function<bool(int)> allowed = {},
+              CarPages::Entry entry = CarPages::Entry::Makers);
     // The player's favorite cars: whether a car is one, and changing it (the car page's Select).
     void set_favorites(std::function<bool(const PickerCar&)> is, std::function<void(const PickerCar&, bool)> set);
     // The cars' database, for paints() before the picker is opened.
@@ -133,6 +136,7 @@ public:
     Result update(App& app);
     void render(App& app, Ui& ui);
     void event(const SDL_Event& e) { pages_.event(e); }
+    void close() { pages_.close(); }
     bool clickable(float x, float y) const { return pages_.clickable(x, y); }
     void refresh(App& app);
     void show_groups() { pages_.show_groups(); }
@@ -163,9 +167,10 @@ public:
     Result update(App& app);
     void render(App& app, Ui& ui, PickerArt& art);
     void event(const SDL_Event& e) { pages_.event(e); }
+    void close() { pages_.close(); }
     bool clickable(float x, float y) const { return pages_.clickable(x, y); }
     int course() const { return pages_.course(); }
-    void set_labels(std::string hint, std::string back) { pages_.set_labels(std::move(hint), std::move(back)); }
+    void set_origin(std::string name) { pages_.set_origin(std::move(name)); }
 
 private:
     struct Side;

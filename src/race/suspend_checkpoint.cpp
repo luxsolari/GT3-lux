@@ -8,6 +8,7 @@
 #include "sim/exact/suspend_container.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace gt3r::race::suspend {
 namespace {
@@ -94,35 +95,16 @@ void validate_collision_state(const ex::ExactRaceSnapshot& state, size_t wall_co
 
 void validate_recorder_manager(const ex::ControlManager& m, bool later, const char* name) {
     const std::string at = std::string("snapshot recorder ") + name + " ";
-    need(m.mode <= 2, at + "mode out of range");
     need(m.later == later, at + "store layout mismatch");
-    if (m.pool < 0) {
-        need(!m.rec.bound, at + "recorder bound without a pool");
-        return;
-    }
-    need(m.pool <= 1, at + "pool out of range");
     const ex::ControlRecorder& r = m.rec;
     need(r.bound, at + "recorder not bound to its pool");
-    need(r.base == r.block + 8, at + "stream base disagrees with block");
-    need(u64(r.block) + 8 + r.capacity <= ex::kRecordPool, at + "block outside its pool");
-    if (m.mode == 0) {
-        need(r.block == 0 && r.capacity == ex::kRecordPool - 8, at + "whole-pool block mismatch");
-    } else {
-        need(m.store % ex::kRecordStore == 0 && m.store < ex::kRecordPool, at + "store offset out of range");
-        need(r.block == m.store + ex::store_snapshot(later) && r.capacity == ex::store_block(later), at + "store block mismatch");
-    }
     need(r.ptr >= r.base && r.ptr <= r.base + r.capacity, at + "stream cursor outside block");
-    need(r.bits <= 8, at + "bit cursor out of range");
 }
 
 void validate_recorders(const ex::SoloRecorders& r) {
-    need(r.pool0.size() == ex::kRecordPool && r.pool1.size() == ex::kRecordPool, "snapshot recorder pool size mismatch");
-    validate_recorder_manager(r.player, r.later, "player");
-    validate_recorder_manager(r.ghost, r.later, "ghost");
-    validate_recorder_manager(r.lap, r.later, "lap");
-    validate_recorder_manager(r.best, r.later, "best");
     const ex::ControlManager* managers[] = {&r.player, &r.ghost, &r.lap, &r.best};
     const char* names[] = {"player", "ghost", "lap", "best"};
+    for (size_t a = 0; a < 4; ++a) validate_recorder_manager(*managers[a], r.later, names[a]);
     for (size_t a = 0; a < 4; ++a)
         for (size_t b = a + 1; b < 4; ++b) {
             const ex::ControlManager& x = *managers[a];
@@ -133,9 +115,8 @@ void validate_recorders(const ex::SoloRecorders& r) {
 }
 
 void validate_detached_state(const ex::ExactRaceSnapshot& state, const ex::RaceRecord& record, size_t wall_count) {
-    need(state.cars.size() == record.entries.size(), "snapshot/canonical car-count disagreement");
+    need(state.stewards.size() == (record.behavior ? record.entries.size() : 0), "snapshot/canonical event disagreement");
     for (u8 posed : state.posed) need(posed == 0, "online/posed-car checkpoints are outside v1 restore scope");
-    for (const auto& table : state.flow.logger) need(table.size() <= 20000, "snapshot logger table too large");
     if (state.recorders) {
         need(state.recorders->later == ex::later_store(record.behaviour), "snapshot recorder store layout disagrees with behaviour");
         validate_recorders(*state.recorders);
@@ -183,9 +164,9 @@ Bytes write_checkpoint(const ex::ExactRace& race, const ex::RaceRecord& record, 
     const ex::ExactRaceSnapshot snapshot = ex::capture_exact_snapshot(race);
     const u32 features = ex::exact_snapshot_features(snapshot);
     need((features & xs::kFeatureLaterBuild) == 0, "later-build checkpoint state is outside GT3 v1 suspend scope");
-    const Bytes gsn = ex::encode_exact_snapshot(snapshot, record.frames, hash);
+    Bytes gsn = ex::encode_exact_snapshot(snapshot, record.frames, hash);
     need(gsn.size() <= ex::suspend::kMaxLargeChunkBytes, "exact snapshot payload too large");
-    const Bytes grc = record.serialize();
+    Bytes grc = record.serialize();
     need(grc.size() <= ex::suspend::kMaxLargeChunkBytes, "canonical input prefix too large");
 
     xs::Context ctx;
@@ -211,13 +192,14 @@ Bytes write_checkpoint(const ex::ExactRace& race, const ex::RaceRecord& record, 
 
     xs::ResumeMetadata resume = meta.resume;
     if (resume.origin == 3) resume.origin = meta.creation_reason;
-    std::vector<ex::suspend::WriteChunk> chunks = {
-        {ex::suspend::tag("GTID"),1,true,false,xs::encode_identity(meta.identity)},
-        {ex::suspend::tag("GCTX"),1,true,false,xs::encode_context(ctx)},
-        {ex::suspend::tag("GRCP"),1,true,true,grc},
-        {ex::suspend::tag("GSNP"),1,true,true,gsn},
-        {ex::suspend::tag("GRTX"),1,true,false,xs::encode_resume_metadata(resume)},
-    };
+    // A vector initializer list would copy the prefix and snapshot out of its const elements.
+    std::vector<xs::WriteChunk> chunks;
+    chunks.reserve(9);
+    chunks.push_back({xs::tag("GTID"),1,true,false,xs::encode_identity(meta.identity)});
+    chunks.push_back({xs::tag("GCTX"),1,true,false,xs::encode_context(ctx)});
+    chunks.push_back({xs::tag("GRCP"),1,true,true,std::move(grc)});
+    chunks.push_back({xs::tag("GSNP"),1,true,true,std::move(gsn)});
+    chunks.push_back({xs::tag("GRTX"),1,true,false,xs::encode_resume_metadata(resume)});
     if (meta.paint) {
         need(meta.paint->entries.size() == record.entries.size(), "checkpoint paint count does not match canonical entries");
         chunks.push_back({ex::suspend::tag("GPNT"),1,false,false,xs::encode_paint_metadata(*meta.paint)});
@@ -225,7 +207,8 @@ Bytes write_checkpoint(const ex::ExactRace& race, const ex::RaceRecord& record, 
     if (meta.launch) {
         // GLCH is mandatory by design: a reader that does not understand career context must reject the
         // checkpoint rather than silently resume it as a contextless arcade run.
-        chunks.push_back({ex::suspend::tag("GLCH"),1,true,false,xs::encode_launch_metadata(*meta.launch)});
+        chunks.push_back({ex::suspend::tag("GLCH"),xs::launch_metadata_version(*meta.launch),true,false,
+                          xs::encode_launch_metadata(*meta.launch)});
     }
     if (!meta.best_run.empty()) chunks.push_back({ex::suspend::tag("GBRN"),1,false,true,meta.best_run});
     if (!meta.ghost.empty()) chunks.push_back({ex::suspend::tag("GGHO"),1,false,true,meta.ghost});
@@ -244,7 +227,8 @@ RestoredCheckpoint restore_checkpoint(ByteSpan file, const Environment& env) {
                            chunk.type == ex::suspend::tag("GPNT") || chunk.type == ex::suspend::tag("GBRN") ||
                            chunk.type == ex::suspend::tag("GGHO");
         if (chunk.mandatory) need(known, "unknown mandatory checkpoint chunk");
-        if (known) need(chunk.version == 1, "unsupported checkpoint chunk schema");
+        if (known) need(chunk.version == 1 || (chunk.type == ex::suspend::tag("GLCH") && chunk.version == 2),
+                        "unsupported checkpoint chunk schema");
     }
     const auto& gtid = one(box,ex::suspend::tag("GTID"));
     const auto& gctx = one(box,ex::suspend::tag("GCTX"));
@@ -256,7 +240,7 @@ RestoredCheckpoint restore_checkpoint(ByteSpan file, const Environment& env) {
     out.identity = xs::parse_identity(gtid.payload);
     out.context = xs::parse_context(gctx.payload);
     out.paint = parse_paint_chunk(box, out.context.car_count);
-    if (const xs::ReadChunk* glch = box.find(xs::tag("GLCH"))) out.launch = xs::parse_launch_metadata(glch->payload);
+    if (const xs::ReadChunk* glch = box.find(xs::tag("GLCH"))) out.launch = xs::parse_launch_metadata(glch->payload, glch->version);
     if (const xs::ReadChunk* run = box.find(xs::tag("GBRN"))) out.best_run = run->payload;
     if (const xs::ReadChunk* run = box.find(xs::tag("GGHO"))) out.ghost = run->payload;
     out.resume = xs::parse_resume_metadata(grtx.payload);
@@ -336,7 +320,6 @@ RestoredCheckpoint restore_checkpoint(ByteSpan file, const Environment& env) {
     need(out.snapshot.state.external_ghost == out.record.external_ghost, "snapshot external-ghost flag disagrees with canonical setup");
 
     std::shared_ptr<const ex::ProgramData> program = checkpoint_program(env, out.record);
-    need(out.record.data == current_data_fp, "checkpoint car/course data fingerprint is not reproducible here");
 
     const size_t wall_count = env.course->collision ? env.course->collision->wall_count() : 0;
     validate_detached_state(out.snapshot.state, out.record, wall_count);

@@ -45,8 +45,8 @@ PS2.
 - Online races for up to 16 players on PC, Mac, Linux, Android and Quest, with
   a session code and no port forwarding. The host can fill the grid with CPU
   cars up to 32 in all and set car rules, and everyone picks tires and tunes
-  their car in the lobby. Players without someone's mod car can download it
-  from the lobby.
+  their car in the lobby. Players can download mod cars and the host's
+  selected mod course right there.
 - VR on the Meta Quest (standalone, no PC) and PC VR headsets: stereo 3D with
   head tracking, the HUD in front of you, and the menus on a big screen
 - Phones and tablets: touch controls you can move and resize, tilt steering,
@@ -55,7 +55,8 @@ PS2.
   triggers, and every control remappable
 - Quick race: any event with any car, nothing to unlock. In a custom race you
   pick the track, the laps, up to 31 opponents with their cars, colors and
-  skill, and your grid slot.
+  skill, and your grid slot. Any car can race on any tires it has: stock,
+  sports, a racing compound, simulation or the arcade's racing and drift sets.
 - Custom cameras: build your own race views in the camera editor (chase, hood,
   cockpit) with your own field of view and mirror, and share them
 - NTSC-U, PAL and NTSC-J discs, and the *Gran Turismo Concept* discs
@@ -76,6 +77,7 @@ PS2.
 
 ### Smaller stuff
 
+- [RetroAchievements in Casual Mode](#retroachievements) for Gran Turismo 3
 - Extra views: bumper with no mirror, far chase, free look on the right stick,
   and the driver's view of any car in replays
 - mph or km/h on any disc
@@ -211,33 +213,36 @@ You can also drag the `.iso` or `.chd` onto the window. On Android and the Quest
 **Open disc image** and pick the file ([android/README.md](android/README.md)). On
 iOS, **Open disc image** shows the Files app's picker: the image can be anywhere it
 reaches (On My iPhone, a network share, another app's folder) and is read where it
-is, never copied. Every disc you open joins the disc library (**Discs...** in the main menu,
-or Settings > Disc & saves), which remembers what each one is; picking another disc there
-goes straight to its title menu. If the remembered disc
-is missing at startup (moved, or on a drive that isn't connected), the first
-screen says which file failed and offers the library's discs that are there.
+is, never copied. The disc library remembers each image you open. Choose the current disc
+in the launcher header or go to **Settings > Disc & saves** to switch to another disc's
+title menu. If the remembered disc is missing at startup, the first screen identifies the
+file and lists the discs that are still available.
 
-The game starts like GT3: the opening movie (skip with Cross/Start), then the
-title menu. Press **Select** on the title menu, or click/tap the **GT3R
-menu** button beside it, to reach GT3 Revisited's main menu underneath the
-game:
+The opening movie leads to the title menu. Press Cross or Start to skip the movie.
+Press **Select** on the title menu or tap **GT3R menu** to open Revisited.
 
-| Main menu | |
+| Game | Setup & tools |
 |---|---|
-| Play | back to the game (opening movie, then the title menu) |
-| Online battle | race other players over the internet or a LAN |
-| Settings | display, audio, controls, force feedback, touch, disc, online |
-| Mods | enable or disable installed mods |
-| Music jukebox | the soundtrack from your disc |
-| Quick race | any event with any car, or a custom race with your own grid of opponents |
-| Event creator | make your own GT Mode events (docs/MODDING.md "Adding events") |
-| Time trial | any car on any course; saved replays |
-| Movie theater | the game's movies |
-| Car database | specs, torque curves, upgrades and events; export cars as mods, sell a car's stock wheels at the wheel shop |
-| Save editor | change a GT Mode save (below) |
-| Discs... | your disc library: switch discs, or add one |
-| Developer options | asset browser, viewers and test screens for working on the project |
-| Quit | |
+| **Play** returns to the game | **Settings** covers display, sound, input, discs and online play |
+| **Quick race** starts an event or a custom grid | **Controls** opens device assignment and bindings |
+| **Time trial** includes saved replays | **Mods** shows the number of active mods |
+| **Online battle** connects over the internet or a LAN | **Saved games** lets you select or edit a GT Mode game |
+| **Event creator** builds GT Mode events | **Save editor** opens a game for editing |
+| **Car database** lists specs, curves, parts and event eligibility | [**RetroAchievements**](#retroachievements) tracks progress in Casual Mode |
+| **Resume race** appears for suspended races | **Developer tools** includes the asset browser, viewers and test screens |
+
+Choose **Developer tools → Music & movies** to open the **Music jukebox** or **Movie theater**.
+
+Move up from the first row to reach the header with a controller. On a phone, swipe
+either column to reveal lower rows. Tap once to stop a moving list, then tap a row to
+open it. In Settings, drag a slider sideways to change its value or
+swipe vertically to scroll the list. The **…** button opens additional actions.
+
+In **Car database**, use **Search** (L2 or F) and the sort button (Square or S).
+L1 and R1 or Page Up and Page Down jump ten cars. Left and right change tabs. Cross
+moves into the details and Triangle returns to the list. On a touch screen, the list
+and details scroll separately. **Index** shows more cars and opens the selected one
+on a separate page. **Export** contains the car and wheel export actions.
 
 Keys: **F11** toggles fullscreen and **F12** saves a screenshot to
 `screenshots/` in the user data folder. In PC VR, **F9** recenters the view.
@@ -276,7 +281,7 @@ play needs a newer version ([Updates](#online)). A release package says how to s
 | `mods/` | installed mods ([MODDING](docs/MODDING.md)) |
 | `music/` | your own race music (below), unless Settings chooses another folder |
 | `music_playlist.txt` | your songs' playlist (their order and check marks) |
-| `music_songs.txt` | your songs as the last scan found them, and how loud each is (so the next start has them at once) |
+| `music_songs.txt` | your songs as the last scan found them, and how loud each is (so the next start has them at once and opens only new and changed files) |
 | `screenshots/` | F12 screenshots |
 | `gt3r.log` | this session's log, for bug reports (Settings → Disc & saves → **Open log folder**); it starts with the version and what it was built from; after a crash it ends with why the game closed. Your home folder shows as `~` and your user name as `<user>`; it stops at a few MB |
 | `gt3r.prev.log` | the session before this one's log (the one that crashed, once you start the game again) |
@@ -292,12 +297,18 @@ races, the pause screen's L1 / R1 skip songs. Step by step: [MUSIC](docs/MUSIC.m
 
 ### Settings
 
-**Settings** (main menu, the first-run screen, or `--screen settings`) edits
-everything with a pad, keyboard, mouse or touch: Up/Down picks an option,
-Left/Right changes it, Cross toggles or opens, Triangle/Esc goes back, L1/R1
-or Tab switches page. Changes are saved immediately; all but the 3D renderer
-switch apply at once. The game's own Options menu (title menu) works as in
-the original.
+Open **Settings** from the launcher, the first-run screen or `--screen settings`.
+Use Up/Down to choose an option, Left/Right to change it and Cross to open
+it. L1/R1 changes sections. Triangle goes back.
+
+In **Settings** and the **Save editor**, Tab and Shift-Tab cycle through
+sections. Escape closes an open dialog or detail page first. From a row,
+Escape moves to the section list. Use Up/Down to browse sections, Return
+or Right to enter the options, or Escape again to go back. Returning to
+the same section keeps your place.
+
+Settings are saved immediately. Only the 3D renderer needs a restart.
+The Options menu on the title screen works as in the original game.
 
 **Settings → Display → Car reflections** lets you turn reflections of the
 passing scenery on or off. Automatic shows which one the game will use.
@@ -323,13 +334,13 @@ You can also edit `config.ini` by hand. Keys marked *(file)* appear only there.
 | `[game] recent1`..`recent32` | paths | the disc library, most recently opened first |
 | `[disc_library]` | | what each library disc is, as of when it was last opened |
 | `[game] new_car_asm`, `new_car_tcs` | `stock` / `off` | the ASM and TCS of cars you buy or win in GT Mode (and the save editor's, and GT Concept's garage cars): stock (default), as the game delivers them, or off, Level 0 on the car's Setting page. The car still counts as a normal car in events (Settings → General → New cars) |
-| `[app] start` | `game` / `hub` | start with the game, or in Developer options |
+| `[app] start` | `game` / `hub` | start with the game, or in Developer tools |
 | `[video] fullscreen` | `on` / `off` | desktop window mode (F11) |
 | `[video] aspect` | `16:9` / `4:3` / `fill` | the game's picture: 16:9 (default), 4:3 like on a 4:3 TV, or the whole screen (races use its full width; menus and movies stay 4:3) |
 | `[video] gamma` | `0.5`..`2.0` | the whole picture lighter (higher) or darker (lower) in its shadows and middle tones, black and white unchanged; default `1`, GT3's colors (Settings → Display → Gamma, with a row to reset it). Screenshots keep GT3's colors |
 | `[video] vsync` | `1` / `0` | wait for the display refresh |
-| `[video] limit_60fps` | `on` / `off` | on 120 Hz and faster displays, draw about 60 frames a second (every Nth refresh); on by default on Android phones and tablets, where it is also asked for the display's 60 Hz mode (`off`: its fastest) |
-| `[video] thermal` | `auto` / `off` | Settings → Display → Thermal control (Android phones and tablets). Automatic, the default, can lower the frame rate as the device warms up or a race falls behind. It tries faster rates again as the device cools. Your Limit to 60 fps setting stays the same. |
+| `[video] frame_rate_target` | `30` / `60` / `90` / `120` / `unlimited` | Settings → Display → Frame rate target. 30 fps can save battery. 30 and 60 fps aim for 60 input samples per second. 90 and 120 fps appear on matching displays. The simulation stays at 60 Hz. Unlimited still respects VSync. Defaults to 60 on Android phones and tablets, unlimited elsewhere. Older `limit_60fps` values map to 60 (on) or unlimited (off). VR follows the headset. |
+| `[video] thermal` | `auto` / `off` | Settings → Display → Thermal control (Android phones and tablets). Automatic, the default, limits Unlimited to the display's fastest mode and can lower high targets to 60 fps as the device warms up. It tries faster rates again as the device cools. Your frame rate target stays the same. |
 | `[video] show_fps` | `on` / `off` | the frame rate in a corner of the screen (default off) |
 | `[video] msaa` | `auto` `1` `2` `4` `8` | 3D anti-aliasing (clamped to the GPU); default `auto`: the performance benchmark's choice, else 4, 2 on phones, tablets and the Quest (Android, iOS) |
 | `[video] anisotropy` | `1` `2` `4` `8` `16` | anisotropic texture filtering (`1` = off); default 4 |
@@ -449,18 +460,30 @@ writing to it. Details: [GT_MODE](docs/dev/GT_MODE.md#saves).
 
 ### Online
 
-**Online battle** (main menu, or Arcade → i.LINK Battle) races up to 16
-players, each on their own machine, with CPU cars up to 32 cars in all:
+**Online battle** uses Revisited's own network play. Up to 16 players race on
+separate machines, with CPU cars filling a grid of up to 32. Open it from
+the main menu. The disc's Arcade shortcut opens the same lobby.
 
-- **Create a session** shows a code such as `ABCD-EFGH`; the others choose
-  **Join with a code** and type it. No port forwarding is needed: players
+- **Create session** shows a code such as `ABCD-EFGH`; the others choose
+  **Join with code** and type it. No port forwarding is needed: players
   connect directly where they can, and otherwise through the relay server,
   `gt3r.gameversions.com` by default (UDP 47631). Another server can be set
   under **Relay server** in the lobby.
-- **Host by address / Join by address** works without any server, on a LAN
+- **Host a race** and **Join by address** work without a server, on a LAN
   or with UDP port 47630 forwarded to the host.
-  Online battles on your local network are listed under the relay server:
-  choose one to join it.
+  Pick a lobby listed under the relay server to join it directly.
+- The host opens **Course** with Cross. Up and Down preview courses. L2
+  or F opens **Find**. Accepting a search narrows the list. Cross or
+  **Use course** applies the highlighted layout and returns to the lobby.
+- Square opens **Change car** at the current maker or class. L1 and R1
+  switch indexes. Open a group and use Up and Down to browse. Left and
+  Right change paint. Cross returns the chosen car to the lobby. Triangle
+  goes back one level. Canceling from the index leaves your car unchanged.
+- The pictures below the grid open **Course** and **Change car** when
+  available. On touch, tap **Race rules** or **Your car** to switch lists.
+- L2 and R2 page through a long grid without moving focus away from your
+  settings. You can also drag the grid or scroll over it. Start focuses
+  **Ready** or **Start race**. Press Cross to confirm.
 - Every car of the game can race, none locked: chosen by maker, by class, or from
   your GT Mode garage. The classes are the arcade's C, B, A, S and rally cars: its
   class lists' cars (raced as the arcade does), and every other car by its weight
@@ -480,7 +503,16 @@ players, each on their own machine, with CPU cars up to 32 cars in all:
   the Options menu's driver's assist page, so a change in one place applies
   everywhere.
 - Every lobby page works with a mouse, touch or a VR controller's pointer too.
-- Mod cars are offered to the other players as checked downloads.
+- The host can choose a **mod course**. If you need it, the lobby shows the
+  name and size and offers **Download** or **Leave lobby**. Everyone needs
+  the same course before the race can start. The game keeps the download
+  for next time. A different course with the same label stays untouched.
+- Mod car downloads are optional. If you skip one, a stock car stands in.
+- Courses, cars, wheels and liveries can each be **128 MiB on a direct
+  connection** or **32 MiB through the relay**. Joining by code can still
+  give you a direct connection. If a required course is too large for the
+  relay, install the matching mod before joining or connect directly.
+  Optional downloads over the limit are skipped.
 - Players on any Gran Turismo 3 release (NTSC-U, PAL or NTSC-J) race together.
   Any other disc, such as a Gran Turismo Concept release or a modified copy,
   races only against the same disc: the host turns other players away and
@@ -509,6 +541,35 @@ players, each on their own machine, with CPU cars up to 32 cars in all:
     **Download update** or **Release notes**.
 
 How it works, and how to run your own relay: [ONLINE](docs/dev/ONLINE.md).
+
+### RetroAchievements
+
+Select **Setup & tools → RetroAchievements** on the home menu and sign in. You can also
+open **Settings → General → RetroAchievements → Casual Mode**.
+Open the same page to see each achievement's description and progress.
+Use the first row to switch between **All**, **Locked** and **Unlocked**.
+Hardcore and leaderboard submissions are disabled.
+
+Use a US, European or Japanese Gran Turismo 3 disc. Gran Turismo Concept
+is not supported.
+RetroAchievements checks your [disc hash](https://retroachievements.org/game/2830/hashes)
+and supplies the current set and your previous unlocks. Wait for the unlocked
+count before starting a challenge. Live play counts once the set has loaded.
+Replays and demonstrations do not earn achievements. Loading a save does
+not replay past wins.
+
+Signing in shares game activity and unlocks with RetroAchievements.
+**Remember me** saves your username and a login token on this device.
+Your password is never saved. Use **Sign out** before sharing a desktop
+profile or portable installation. If the connection drops, keep the game
+open until pending unlocks sync. RetroAchievements may show an
+[Unknown Emulator warning](https://docs.retroachievements.org/general/recomps-and-decomps#registering-your-user-agent)
+until it recognizes this app's name.
+
+Report problems specific to GT3 Revisited on the
+[project issue tracker](https://github.com/matt-pulsipher/GT3-revisited/issues).
+Include your disc region, game version and the name of the achievement.
+Keep login files and account details private.
 
 ### Discord
 
@@ -543,7 +604,8 @@ It's off until you turn on **Show what you're playing** under Settings → Gener
 
 ### Mods
 
-The **Mods** screen installs mods from a .zip (**Install from .zip**, or drop
+Use **Browse Mods** to [find and install GameBanana mods](docs/MODDING.md#gamebanana-mods).
+The **Mods** screen also installs mods from a .zip (**Install ZIP**, or drop
 the .zip onto the window on a computer), turns them on and off, and removes
 them. Mods live in `mods/` in the user data folder; **Open folder** opens it
 (on Android and iOS, in the Files app). A mod can replace any file of the game, add
@@ -558,7 +620,7 @@ course viewers export models for Blender. See [MODDING](docs/MODDING.md).
 - **Saves** are files on your computer instead of memory-card slots; the
   memory-card pages are replaced by a save list on the same artwork. PS2
   saves move both ways (above).
-- **i.LINK Battle** is online play over UDP; it does not talk to real PS2s.
+- **Online battle** uses UDP. Revisited does not support PS2 i.LINK connections.
 - **Physics** runs at 60 steps a second on every disc, with the rules of the
   disc's release; races, replays and the disc's demonstrations play out as in
   the game ([PHYSICS](docs/dev/PHYSICS.md), European and Japanese discs:
@@ -591,8 +653,8 @@ are in [CONTRIBUTING](CONTRIBUTING.md).
 ## Building
 
 Requirements: CMake 3.21 or later, a C++20 compiler, and SDL3 (3.4 or
-later). zlib is optional. If SDL3 or zlib is not installed, CMake fetches and
-builds it.
+later). Linux also needs the libcurl development package. CMake fetches
+rcheevos and any missing SDL3 or zlib sources.
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -615,7 +677,7 @@ cmake --build build -j
   fetch and build it. Building SDL needs its window, audio and input
   headers; on Debian / Ubuntu (tested on Ubuntu 24.04):
   ```bash
-  sudo apt install build-essential cmake ninja-build pkg-config zlib1g-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgl-dev libvulkan-dev libdrm-dev libgbm-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev libibus-1.0-dev libusb-1.0-0-dev
+  sudo apt install build-essential cmake ninja-build pkg-config zlib1g-dev libcurl4-openssl-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgl-dev libvulkan-dev libdrm-dev libgbm-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev libibus-1.0-dev libusb-1.0-0-dev
   ```
   The 3D renderer uses Vulkan: install your GPU's Vulkan driver (Mesa's
   `mesa-vulkan-drivers` on AMD / Intel).
@@ -646,15 +708,15 @@ gt3r [disc.iso] [--hub] [--host | --join <code>] [--screen <id>] [--browse <vol 
 
 - `--version` prints the version and what it was built from ([PLATFORMS](docs/dev/PLATFORMS.md#build-information)).
 - `--help` lists the options, every screen id and the testing variables (`GT3R_*`).
-- `--hub` starts in Developer options (or set `start = hub` under `[app]`).
+- `--hub` starts in Developer tools (or set `start = hub` under `[app]`).
 - `--host` starts in Online battle with a session created, and prints its code
   (`Session code: ABCD-EFGH`) when the relay server gives it. With no relay server set,
   it hosts by address and prints the port and LAN addresses instead.
 - `--join <code>` starts in Online battle joining the session with that code.
-- `--screen <id>` opens a screen: the main menu's `online`, `settings`,
-  `mods`, `jukebox`, `quickrace`, `race` (time trial), `movies`,
-  `database`, `saveeditor`, or a developer tool (`browser`, `gt3menu`, `cars`,
-  `courses`, `menu`, `text`, `sound`, `viewer`, ...).
+- `--screen <id>` opens a screen directly. Home menu screens include `online`, `settings`,
+  `mods`, `quickrace`, `race` (time trial), `database`, `saveeditor` and `achievements`.
+  Developer tools include `browser`, `gt3menu`, `cars`, `courses`, `menu`, `text`,
+  `sound`, `jukebox`, `movies` and `viewer`.
 - `--browse <path>` opens the asset browser on a file in `GT3.VOL`.
 - `--shot out.png` saves a screenshot after a few frames and exits. Scripted runs like this one
   run without a window; `--visible` shows it, `--headless` hides any run
@@ -730,6 +792,8 @@ original program's code in any form.
   Font License 1.1
   ([third_party/fonts/promptfont/OFL.txt](third_party/fonts/promptfont/OFL.txt)).
   It is compiled into the executable.
+- [stb_image](https://github.com/nothings/stb) v2.34 for JPEG and PNG mod previews (public domain or MIT).
+  Linux uses system [libcurl](https://curl.se/libcurl/) for GameBanana HTTPS requests.
 - [stb_truetype](https://github.com/nothings/stb) v1.26 by Sean Barrett,
   public domain (or MIT), rasterises these fonts.
 - [dr_mp3, dr_flac and dr_wav](https://github.com/mackron/dr_libs) by David

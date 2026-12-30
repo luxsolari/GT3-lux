@@ -24,9 +24,11 @@
 //   GT3R_GT3MENU_OPEN=gt_mode:cd/cd_usa_ford   open a page directly
 
 #include "game/gt_mode_menu.h"
+#include "game/gt3_achievements.h"
 #include "game/gt_save.h"
 #include "app/screen_gt3menu.h"
 #include "app/suspend_resume.h"
+#include "app/landscape.h"
 #include "game/replay_theater.h"
 #include "app/app.h"
 #include "app/presence.h"
@@ -67,37 +69,6 @@ using namespace gt3r::menu::flow;
 
 constexpr double kFrame = 1.0 / 60.0;
 
-// GameFlow::measure_text with the game fonts (menu units at the font's own size).
-std::function<float(const std::string&, const std::string&)> font_measure(text::GameFonts& fonts) {
-    return [&fonts](const std::string& font, const std::string& s) -> float {
-        text::TextStyle st;
-        text::GameFont* f = fonts.loaded() ? fonts.resolve(font, st) : nullptr;
-        if (!f || s.empty()) return 0.0f;
-        return f->measure_game(ByteSpan(reinterpret_cast<const u8*>(s.data()), s.size()), st).x;
-    };
-}
-
-MenuKeys keys_from_pad(const PadState& pad) {
-    MenuKeys k = 0;
-    auto set = [&](MenuKey key, bool on) {
-        if (on) k |= key_bit(key);
-    };
-    // Left stick doubles the D-pad (threshold +-0x40 around the centre).
-    set(MenuKey::Up, pad.down(PadButton::Up) || pad.axis(PadAxis::LY) < 0x40);
-    set(MenuKey::Down, pad.down(PadButton::Down) || pad.axis(PadAxis::LY) > 0xC0);
-    set(MenuKey::Left, pad.down(PadButton::Left) || pad.axis(PadAxis::LX) < 0x40);
-    set(MenuKey::Right, pad.down(PadButton::Right) || pad.axis(PadAxis::LX) > 0xC0);
-    set(MenuKey::Confirm, pad.down(PadButton::Circle) || pad.down(PadButton::Cross));
-    set(MenuKey::Cancel, pad.down(PadButton::Triangle) || pad.down(PadButton::Square));
-    set(MenuKey::Start, pad.down(PadButton::Start));
-    set(MenuKey::Select, pad.down(PadButton::Select));
-    set(MenuKey::L1, pad.down(PadButton::L1));
-    set(MenuKey::R1, pad.down(PadButton::R1));
-    set(MenuKey::L2, pad.down(PadButton::L2));
-    set(MenuKey::R2, pad.down(PadButton::R2));
-    return k;
-}
-
 MenuKeys key_from_name(const std::string& s) {
     if (s == "up") return key_bit(MenuKey::Up);
     if (s == "down") return key_bit(MenuKey::Down);
@@ -129,40 +100,31 @@ public:
             if (t) SDL_DestroyTexture(t);
     }
 
-    // Mouse clicks and touch taps (SDL turns taps that miss the on-screen
-    // touch controls into left-button events). A press and release close
-    // together is a tap; update() hands it to the menu.
+    TouchLayout touch_layout() const override { return prompt_.is_open() ? TouchLayout::None : TouchLayout::Menu; }
+
     void on_event(App&, const SDL_Event& e) override {
         if (prompt_.is_open()) return prompt_.event(e);
-        // A pointer that hovers (a mouse or a VR controller, not a finger: SDL marks the mouse
-        // events it makes from touches) focuses what it is over; update() hands it to the menu.
-        if (e.type == SDL_EVENT_MOUSE_MOTION && e.motion.which != SDL_TOUCH_MOUSEID && !e.motion.state)
-            hover_ = SDL_FPoint{e.motion.x, e.motion.y};
-        // A press that moves past the tap distance drags (ours: the music list scrolls with it).
-        if (e.type == SDL_EVENT_MOUSE_MOTION && press_ && (e.motion.state & SDL_BUTTON_LMASK)) {
-            const SDL_FPoint at{e.motion.x, e.motion.y};
-            const float dx = at.x - press_->x, dy = at.y - press_->y;
-            if (dragging_ || dx * dx + dy * dy > 12.0f * 12.0f) {
-                drags_.push_back({drag_from_.value_or(*press_), at});
-                drag_from_ = at;
-                dragging_ = true;
+        // Use real finger events once. A synthesized mouse release after
+        // interruption must not trigger the title shortcut or the game.
+        pointer_.event(e, true);
+        using K = MenuAction::Kind;
+        for (const auto& a : pointer_.take()) {
+            const SDL_FPoint at{a.x, a.y};
+            switch (a.kind) {
+            case K::Press: press_ = at; break;
+            case K::Hover: hover_ = at; break;
+            case K::Back: back_click_ = true; break;
+            case K::Wheel: wheels_.push_back({at, -a.wheel * 72.0f}); break;
+            case K::Click:
+                taps_.push_back({a.sx, a.sy});
+                press_.reset();
+                break;
+            case K::Drag:
+                drags_.push_back({press_.value_or(SDL_FPoint{a.sx, a.sy}), at});
+                press_ = at;
+                break;
+            case K::DragEnd: press_.reset(); break;
             }
-        }
-        // The wheel: three rows a notch.
-        if (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.y != 0)
-            wheels_.push_back({SDL_FPoint{e.wheel.mouse_x, e.wheel.mouse_y}, -e.wheel.y * 72.0f});
-        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
-            press_ = SDL_FPoint{e.button.x, e.button.y};
-            drag_from_.reset();
-            dragging_ = false;
-        } else if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT && press_) {
-            float dx = e.button.x - press_->x, dy = e.button.y - press_->y;
-            if (!dragging_ && dx * dx + dy * dy <= 12.0f * 12.0f) taps_.push_back(*press_);
-            press_.reset();
-            dragging_ = false;
-        } else if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_RIGHT &&
-                   e.button.which != SDL_TOUCH_MOUSEID) {
-            back_click_ = true; // a right click goes back, as in our own screens
         }
     }
 
@@ -198,6 +160,7 @@ public:
             }
             attract_movie_ = false;
             flow_->game_finished();
+            achievement_menu(app, true);
             if (!script_.empty()) run_script(app);
         }
         if (frozen_) {
@@ -225,9 +188,8 @@ public:
             if (float mx, my; ui_to_menu(app.ui(), at, mx, my)) flow_->scroll(mx, my, dy);
         wheels_.clear();
         const bool title = on_title();
-        const UiRect gt3r_button = gt3r_menu_button(app);
         for (SDL_FPoint p : taps_) {
-            if (title && gt3r_button.contains(p.x, p.y)) {
+            if (title && gt3r_button_.contains(p.x, p.y)) {
                 taps_.clear();
                 app.pop();
                 return;
@@ -287,6 +249,9 @@ public:
         const UiRect pic = ui.picture43();
         const SDL_FRect dst{pic.x, pic.y, pic.w, pic.h};
         if (frame_) SDL_RenderTexture(app.renderer(), canvas_.shown(frame_), nullptr, &dst);
+        const char* dbg_env = std::getenv("GT3R_GT3MENU_DEBUG");
+        const bool debug = (dbg_env && *dbg_env && *dbg_env != '0') ||
+                           to_lower(app.config().get("gt3menu", "debug").value_or("off")) == "on";
         // Our main menu (settings, mods, online, ...), in the bar beside the title menu.
         gt3r_button_ = resume_button_ = {};
         if (on_title()) {
@@ -294,32 +259,32 @@ public:
             const UiRect b = gt3r_button_ = gt3r_menu_button(app);
             auto draw = [&](float dx, float dy) {
                 const UiRect d{b.x + dx, b.y + dy, b.w, b.h};
-                ui.button(d, "GT3R menu", false, press_ && b.contains(press_->x, press_->y));
-                if (!ui.touch() && b.bottom() + 12 <= ui.height())
-                    ui.text_center_in(d.x, d.w, d.bottom() + 4, "SELECT", colors::kDim);
+                menu_button(ui, d, "GT3R menu", press_ && b.contains(press_->x, press_->y));
+                // The debug overlay uses Select for language changes. Cancel still opens the menu.
+                if (!ui.touch() && b.bottom() + 16 <= ui.height())
+                    ui.label({d.x, d.bottom() + 2, d.w, 16}, debug ? "{Triangle}" : "{Select}", 14, colors::kText, 0.5f);
             };
             // Left of the game area (4:3 on a wider window): drawn across the whole window.
             const auto draw_beside = [&](const std::function<void(float, float)>& fn) {
                 if (b.x < 0) app.touch().draw_whole_window(ui, fn);
                 else fn(0, 0);
             };
+            ui.touch_first(b);
             draw_beside(draw);
-            // A suspended race: a button on touch screens, else a line that names the pad's button. Both take a click.
+            // Resume is a separate pointer shortcut. Select opens the main menu.
             if (resume_hint_ && ui.touch()) {
-                const UiRect r = resume_button_ = {b.x, b.y - b.h - 6, b.w, b.h};
+                const UiRect r = resume_button_ = {b.x, std::max(4.0f, b.y - b.h - 4), b.w, b.h};
+                ui.touch_first(r);
                 draw_beside([&](float dx, float dy) {
-                    ui.button({r.x + dx, r.y + dy, r.w, r.h}, "Resume race", false, press_ && r.contains(press_->x, press_->y));
+                    menu_button(ui, {r.x + dx, r.y + dy, r.w, r.h}, "Resume race", press_ && r.contains(press_->x, press_->y));
                 });
             } else if (resume_hint_) {
                 const UiRect r = resume_button_ = {b.x < 0 ? 8 : b.x, std::max(8.0f, b.y - 16.0f), b.w, 12};
-                ui.text(r.x, r.y, "Resume race: {Select}", colors::kDim);
+                ui.text(r.x, r.y, "Resume race", colors::kDim);
             }
         }
         // Developer overlay (language, page name, flow log lines): `[gt3menu] debug = on`
         // (or GT3R_GT3MENU_DEBUG=1).
-        const char* dbg_env = std::getenv("GT3R_GT3MENU_DEBUG");
-        const bool debug = (dbg_env && *dbg_env && *dbg_env != '0') ||
-                           to_lower(app.config().get("gt3menu", "debug").value_or("off")) == "on";
         if (debug) {
             ui.text(4, 4, lang_, colors::kDim);
             if (const MenuController* c = flow_->controller(); c && c->has_page()) {
@@ -344,14 +309,15 @@ private:
     static UiRect gt3r_menu_button(App& app) {
         const Ui& ui = app.ui();
         const UiRect pic = ui.picture43();
-        constexpr float kMinBar = 60;
-        float x0 = 0, y0 = 0; // the bar's left edge: the window's when the game area has no bar
-        if (pic.x < kMinBar && SDL_RenderCoordinatesFromWindow(app.renderer(), 0, 0, &x0, &y0)) x0 = std::min(x0, 0.0f);
-        else x0 = 0;
-        const UiRect b = pic.x - x0 >= kMinBar ? UiRect{x0 + 6, ui.height() - 46, std::min(pic.x - x0 - 12, 90.0f), 22}
-                                               : UiRect{pic.x + 6, ui.height() - 28, 74, 22};
-        const TouchRect r = app.touch().clear_above({b.x, b.y, b.w, b.h});
-        return {r.x, r.y, r.w, r.h};
+        const SDL_FRect safe = app.safe_area_window();
+        float x0 = 0, y0 = 0;
+        if (!SDL_RenderCoordinatesFromWindow(app.renderer(), safe.x, safe.y, &x0, &y0)) x0 = y0 = 0;
+        const float bh = ui.touch() ? 44.0f : 32.0f;
+        const float by = ui.height() - bh - (ui.touch() ? 15 : 20);
+        const float width = std::min(99.0f, pic.x - x0 - 8);
+        const TouchRect r = app.touch().clear_above({width >= 74 ? x0 + 4 : std::max(x0, pic.x) + 6,
+                                                     by, width >= 74 ? width : 94, bh});
+        return {r.x, std::max(std::max(4.0f, y0), r.y), r.w, r.h};
     }
 
     bool on_title() const {
@@ -375,6 +341,8 @@ private:
             if (!suspend_ux::resumable(app, run)) continue;
             held_start_.reset();
             if (race) held_start_ = *race;
+            pointer_.clear();
+            press_.reset();
             prompt_.open(std::move(run), race ? "Start new race" : "Open GT Mode",
                          race ? "The new race uses the same car. Once it ends, the suspended race can no longer be resumed."
                               : "If you race, shop or change a car in GT Mode, the suspended race can no longer be resumed.");
@@ -422,7 +390,6 @@ private:
         }
         const std::string& c = flow_->control();
         if (flow_->on_title_page() || (c == "gt_mode" && flow_->controller()->page_name() == "root")) t.details = "Title menu";
-        else if (c == "concept") t.details = "In the menus";
         else if (c == "gt_mode") {
             t.details = "GT Mode";
             if (game::GtModeSession* s = game::gt_mode_session()) t.state = "Day " + std::to_string(s->gt().state().day);
@@ -434,7 +401,8 @@ private:
         return true;
     }
 
-    // The title's note that a race is suspended. Looked for once a second, and the files are only read when they changed.
+    // The title's note that a race is suspended. Looked for on the first title draw and then every 60th, and the
+    // files are only read when they changed.
     void refresh_resume_hint(App& app) {
         if (--hint_cooldown_ > 0) return;
         hint_cooldown_ = 60;
@@ -455,6 +423,7 @@ private:
     };
 
     void init(App& app) {
+        if (!language_page_) app.achievements.reset_progress();
         lang_ = app.language();
         languages_ = app.languages();
         // The language page shows before a language is chosen: in the region's own (British English).
@@ -525,7 +494,7 @@ private:
         apply_options(app);
         try {
             flow_ = std::make_unique<GameFlow>(vfs_reader(*app.vfs()), lang_);
-            flow_->measure_text = font_measure(fonts_);
+            flow_->measure_text = make_game_font_measure(fonts_);
             connect_options(app);
             game::install_replay_theater(app.save_folder(), app.vfs()); // Replay Theater files
             install_save_dialogs(app);                                // the save page's file dialogs
@@ -600,10 +569,28 @@ private:
         lang_ = app.language();
         renderer_->clear_cache();
         flow_ = std::make_unique<GameFlow>(vfs_reader(*app.vfs()), lang_);
-        flow_->measure_text = font_measure(fonts_);
+        flow_->measure_text = make_game_font_measure(fonts_);
         connect_options(app);
         flow_->start();
         transition_.stop();
+    }
+
+    void achievement_menu(App& app, bool result) {
+        auto* m = app.achievements.memory();
+        if (!m || !app.disc() || language_page_ || flow_->attract()) return;
+        auto* session = game::gt_mode_session();
+        if (session && session->save_path() != achievement_save_) {
+            if (!achievement_save_.empty()) app.achievements.reset_progress();
+            achievement_save_ = session->save_path();
+        }
+        const auto* save = session ? &session->gt().state() : nullptr;
+        // The result (including a championship prize) is applied before
+        // returning to GT Mode. Between rounds the game goes straight on.
+        bool champ = save && save->championship.active();
+        bool gt_menu = !result && !champ && flow_->control() == "gt_mode" && !flow_->waiting_for_game();
+        game::gt3_menu(*m, app.disc()->info().region, save, session ? std::string_view(session->race_code) : "",
+                       champ, gt_menu);
+        app.achievements.frame();
     }
 
     // One 60 Hz frame of the menu, including its picture (transitions accumulate on the previous
@@ -611,6 +598,7 @@ private:
     // slow frame: only the last picture shows, and a page's 3D passes would slow the next frame.
     void step(App& app, MenuKeys keys, bool draw = true) {
         flow_->tick(keys);
+        achievement_menu(app, false);
         // A race chosen: its course is read and built on a thread while the transition runs (race/course_ahead.h).
         if (const std::optional<GameRequest>& r = flow_->pending_request(); !r) {
             course_ahead_ = false;
@@ -852,8 +840,7 @@ private:
     bool back_click_ = false;         // a right click since the last update(): Cancel
     // Ours: a press dragged past the tap distance, its moves since the last update(), the
     // wheel's (where, layout units).
-    bool dragging_ = false;
-    std::optional<SDL_FPoint> drag_from_;
+    PointerInput pointer_;
     std::vector<std::pair<SDL_FPoint, SDL_FPoint>> drags_;
     std::vector<std::pair<SDL_FPoint, float>> wheels_;
     bool in_game_ = false;
@@ -862,6 +849,7 @@ private:
     bool frozen_ = false;
     std::deque<std::pair<MenuKeys, MenuKeys>> script_; // GT3R_GT3MENU_SCRIPT: player 1's and player 2's keys a frame
     std::vector<Message> messages_;
+    std::string achievement_save_;
     std::string lang_ = "US";
     std::vector<std::string> languages_;
     bool language_page_ = false;
@@ -872,6 +860,28 @@ private:
 };
 
 } // namespace
+
+u16 keys_from_pad(const PadState& pad) {
+    using menu::flow::MenuKey;
+    u16 k = 0;
+    auto set = [&](MenuKey key, bool on) {
+        if (on) k |= menu::flow::key_bit(key);
+    };
+    // Left stick doubles the D-pad (threshold +-0x40 around the centre).
+    set(MenuKey::Up, pad.down(PadButton::Up) || pad.axis(PadAxis::LY) < 0x40);
+    set(MenuKey::Down, pad.down(PadButton::Down) || pad.axis(PadAxis::LY) > 0xC0);
+    set(MenuKey::Left, pad.down(PadButton::Left) || pad.axis(PadAxis::LX) < 0x40);
+    set(MenuKey::Right, pad.down(PadButton::Right) || pad.axis(PadAxis::LX) > 0xC0);
+    set(MenuKey::Confirm, pad.down(PadButton::Circle) || pad.down(PadButton::Cross));
+    set(MenuKey::Cancel, pad.down(PadButton::Triangle) || pad.down(PadButton::Square));
+    set(MenuKey::Start, pad.down(PadButton::Start));
+    set(MenuKey::Select, pad.down(PadButton::Select));
+    set(MenuKey::L1, pad.down(PadButton::L1));
+    set(MenuKey::R1, pad.down(PadButton::R1));
+    set(MenuKey::L2, pad.down(PadButton::L2));
+    set(MenuKey::R2, pad.down(PadButton::R2));
+    return k;
+}
 
 std::unique_ptr<Screen> make_suspended_gt3menu_screen(const menu::flow::GameRequest& request) {
     return std::make_unique<Gt3MenuScreen>(false, request);

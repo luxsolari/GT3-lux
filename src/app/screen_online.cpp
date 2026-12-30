@@ -1,4 +1,4 @@
-// Online battle lobby: the arcade menu's i.LINK Battle, over IP (docs/dev/ONLINE.md).
+// Online battle lobby: Revisited multiplayer over IP (docs/dev/ONLINE.md).
 //
 // Start page: host a battle (UDP port [online] port, default 47630) or join one by
 // address; the player name; ASM and TCS. Lobby page: the players (name, car, ready, ping),
@@ -10,8 +10,7 @@
 // everyone comes back here.
 //
 // Every page takes the pad, the keyboard and pointers (mouse, touch, the VR controller's
-// pointer): rows follow a hovering pointer and act on a click (a finger's first tap
-// focuses), the "<" ">" around a value are buttons, the footer's actions are buttons, and
+// pointer): a row acts on the first click or tap, the "<" ">" around a value are buttons, and
 // a click on the session code copies it. In a VR headset the code, name, address and relay
 // server are typed on the game's own keyboard (app/text_keyboard.h).
 //
@@ -28,6 +27,7 @@
 // `skill=easy|normal|hard|pro` (all of them; a Gran Turismo Concept disc's levels normal|pro|ace), `cpuplace=0` (how many start ahead of the players);
 // `page=cpu` opens their page.
 
+#include "app/disc_text.h"
 #include "app/screen_online.h"
 
 #include "app/app.h"
@@ -59,7 +59,6 @@
 #include "menu/flow/game_hooks.h"
 #include "net/session.h"
 #include "race/exact_setup.h"
-#include "race/paint.h"
 #include "vfs/vfs.h"
 
 #include <algorithm>
@@ -91,13 +90,12 @@ struct Script {
     int tires = -1;                  // our car's tire type
 };
 
-int index_of(const std::string& v, std::initializer_list<const char*> names) {
+// `names` are lower case.
+int index_of(std::string v, std::initializer_list<const char*> names) {
+    for (char& c : v) c = char(std::tolower(u8(c)));
     int i = 0;
     for (const char* n : names) {
-        std::string a = v, b = n;
-        for (char& c : a) c = char(std::tolower(u8(c)));
-        for (char& c : b) c = char(std::tolower(u8(c)));
-        if (a == b) return i;
+        if (v == n) return i;
         ++i;
     }
     return -1;
@@ -155,15 +153,6 @@ Script read_script() {
     return s;
 }
 
-// Database names may hold non-ASCII bytes (e.g. "V.spec"); the UI font is ASCII.
-std::string ascii(const std::string& s) {
-    std::string out;
-    for (unsigned char c : s)
-        if (c < 0x80) out += char(c);
-        else if ((c & 0xC0) == 0xC0) out += '-';
-    return out;
-}
-
 bool has_course(const Vfs& vfs, const std::string& label) { return !course_file_path(vfs, label).empty(); }
 
 const game::GtData* gt_data() {
@@ -195,12 +184,7 @@ public:
         return true;
     }
 
-    // The pages are tapped directly, as Quick race's; the car and course pickers keep the pad. (The game's
-    // keyboard is tapped directly too: no pad over its keys.)
-    TouchLayout touch_layout() const override {
-        if (keyboard_open()) return TouchLayout::None;
-        return page_ == Page::Cars || page_ == Page::Courses ? TouchLayout::Menu : TouchLayout::None;
-    }
+    bool landscape_ui() const override { return true; }
 
     bool clickable(float x, float y) const override { return lobby_clickable(x, y); }
 
@@ -229,7 +213,7 @@ private:
     }
     void open_update_dialog() override { updates().open_dialog(net::UpdatePrompt::Required); }
     void note_update_required(const net::UpdateRequired& u) override { updates().note_required(*app_, u); }
-    std::string start_hint() const override { return "i.LINK Battle over the internet or a LAN"; }
+    std::string start_hint() const override { return "Internet & LAN"; }
     // Joining from Discord (app/presence.h).
     std::optional<std::string> take_discord_join() override { return discord_status().take_join(); }
     std::string default_server() const override { return kDefaultServer; }
@@ -248,8 +232,31 @@ private:
     std::string roster_label() const override { return car_label(); }
     u8 roster_paint() const override { return u8(paint_); }
     void session_opened(bool host) override {
+        // Session::close forgets offers and pending transfers, even when the lobby screen stays open.
+        wheel_cache_.clear();
+        own_packages_.clear();
+        prompts_.clear();
+        asked_.clear();
+        downloading_.clear();
         if (host) push_settings();
         announce_car();
+    }
+    bool accept_course_script() const override { return script_.have && script_.accept; }
+    std::optional<game::CourseLibrary> course_library() override {
+        if (!app_ || !app_->vfs()) return std::nullopt;
+        using Kind = game::CourseLibrary::Kind;
+        return game::CourseLibrary{*app_->vfs(), game::gt3_course_format(), app_->mods_dir(),
+            [this](const std::string& label) {
+                if (db_.mod_course(label)) return Kind::Mod;
+                return db_.record(data::TableId::Course, label) || has_course(*app_->vfs(), label) ? Kind::Disc : Kind::Missing;
+            },
+            [this] {
+                reload_mods(*app_);
+                read_courses();
+                art_.clear();
+                grid_sizes_.clear();
+                sync_cpu_view();
+            }};
     }
     void side_frame() override {
         if (page_ != Page::Start && page_ != Page::Cars && page_ != Page::Courses) offer_downloads(net::online());
@@ -285,6 +292,15 @@ private:
         }
     }
     bool start_race(const net::Event& e) override { return start_race(*app_, e); }
+    void draw_course_preview(const std::string& course, const SDL_FRect& area) override {
+        if (!art_.course_still(*app_, course, area, true)) art_.course_icon(*app_, course, area);
+    }
+    void draw_vehicle_preview(Ui& ui, const SDL_FRect& area) override {
+        if (cars_.empty()) return;
+        auto& side = car_picker_.side(*app_, art_);
+        const auto& car = cars_[size_t(car_sel_)];
+        if (!side.draw_car(ui, area, car, car.garage >= 0 ? car.paint : paint_)) side.car_icon(car, area);
+    }
     void open_course_page() override {
         course_picker_.open(courses_, course_sel_, [this](const std::string& c) { return course_length(c); });
         open_page(Page::Courses);
@@ -322,7 +338,11 @@ private:
         else return false;
         return true;
     }
-    void close_side_page() override { picking_cpu_ = -1; }
+    void close_side_page() override {
+        car_picker_.close();
+        course_picker_.close();
+        picking_cpu_ = -1;
+    }
     bool modal_open() const override { return page_ != Page::Cars && page_ != Page::Courses && !prompts_.empty(); }
     void modal_update(MenuInput&) override { update_prompt(*app_); }
     void modal_render(Ui& ui) override { render_prompt(ui); }
@@ -342,7 +362,6 @@ private:
         init_ = true;
         // Online races run on the exact core (GT3's own race step, with this disc's program tables): a machine without it can
         // be in a lobby but cannot race (docs/dev/ONLINE.md "Model").
-        core_problem_.clear();
         std::string err;
         program_ = app.vfs() ? race::exact_program_data(*app.vfs(), &err) : nullptr;
         if (!program_)
@@ -359,11 +378,8 @@ private:
         if (app.vfs()) {
             db_.load(*app.vfs());
             car_picker_.set_database(db_);
-            colors_.load(*app.vfs());
             build_car_list(app);
-            for (const data::Course& c : db_.courses()) // (not the mods' own: the other players may lack them)
-                if (c.label.rfind("L_", 0) != 0 && !db_.mod_course(c.label) && has_course(*app.vfs(), c.label))
-                    courses_.push_back({c.label, ascii(c.name.empty() ? c.label : c.name)});
+            read_courses();
         }
         IniDocument& cfg = app.config();
         auto num = [&](const char* key, const char* def, int lo, int hi) {
@@ -421,7 +437,6 @@ private:
         tire_wear_ = cfg.get("online", "tire_wear").value_or("off") == "on";
         rules_.stock_settings = cfg.get("online", "stock_settings").value_or("off") == "on";
         rules_.favorites_only = cfg.get("online", "any_car").value_or("on") == "off";
-        favorites_.clear();
         const std::string favorites = cfg.get("online", "favorite_cars").value_or("");
         for (std::string_view part : split(favorites, ','))
             if (const std::string label(trim(part)); !label.empty() && std::find(favorites_.begin(), favorites_.end(), label) == favorites_.end())
@@ -474,10 +489,18 @@ private:
         if (cars_.empty()) status("No cars found on the disc", true);
     }
 
+    void read_courses() {
+        courses_.clear();
+        for (const data::Course& c : db_.courses())
+            if (!c.label.starts_with("L_") && has_course(*app_->vfs(), c.label))
+                courses_.push_back({c.label, ascii_text(c.name.empty() ? c.label : c.name) + (db_.mod_course(c.label) ? " (mod)" : "")});
+    }
+
     // GT Mode garage cars first (with their parts and settings), then every disc and mod car,
     // then the arcade's class lists (the car page's classes: the cars as the arcade races them).
     // Nothing is locked: every car of the disc and its class lists is offered.
     void build_car_list(App& app) {
+        const auto jis = disc_characters(*app.vfs());
         cars_.clear();
         game::GtModeSession* gs = nullptr;
         if (game::ensure_gt_mode_session(menu::flow::vfs_reader(*app.vfs()))) gs = game::gt_mode_session();
@@ -486,20 +509,12 @@ private:
             for (size_t i = 0; i < g.size(); ++i) {
                 const data::Car* c = db_.car(g[i].car);
                 if (!c) continue;
-                Entry e{g[i].car, "Garage: " + ascii(c->latin_name.empty() ? c->label : c->latin_name), gs->gt().model_of(g[i]),
+                Entry e{g[i].car, "Garage: " + text::game_text_for_ui(c->latin_name.empty() ? c->label : c->latin_name, &jis), gs->gt().model_of(g[i]),
                         int(i), db_.mod_car(g[i].car) != nullptr, c->maker, g[i].color, g[i].wheel, {}, 0, {}};
                 cars_.push_back(e);
             }
         }
-        size_t garage = cars_.size();
-        for (const data::Car& c : db_.cars()) {
-            std::string model = db_.model_of(c);
-            if (model.empty() || !app.vfs()->exists("cars/day/" + model)) continue;
-            Entry e{c.label, ascii(c.name.empty() ? c.label : c.name), model, -1, db_.mod_car(c.label) != nullptr, c.maker, 0, {}, {}, 0, {}};
-            if (e.mod) e.name += " (mod)";
-            cars_.push_back(e);
-        }
-        std::sort(cars_.begin() + ptrdiff_t(garage), cars_.end(), [](const Entry& a, const Entry& b) { return a.name < b.name; });
+        add_disc_cars(app, db_, jis, cars_);
         if (gs) add_arcade_cars(app, db_, gs->gt().data(), cars_);
         facts_.assign(cars_.size(), std::nullopt);
         tire_choices_.assign(cars_.size(), std::nullopt);
@@ -559,48 +574,27 @@ private:
         // The same mod can be chosen from its maker, an arcade class or the garage.
         if (app_ && app_->vfs() && db_.mod_car(oc.car)) offer_own_package(oc);
         if (oc.kind != game::OnlineCar::Kind::Garage && app_ && app_->vfs() && !cars_.empty()) offer_own_livery(oc, paint_);
+        if (app_ && app_->vfs()) oc.wheels = own_wheel(oc);
         ns.set_car(oc.car, oc.paint);
         ns.set_car_info(game::encode_online_car(oc));
-        ns.set_car_extra(game::encode_online_car_extra(app_ && app_->vfs() ? own_wheel(oc) : game::OnlineCarExtra{}));
     }
 
     // --- mod wheels (docs/dev/ONLINE.md "Mod wheels") ---
 
-    // The mod wheel our car wears (a garage car's fitted one, a mod car's own) with its package, built once per wheel and
-    // offered to the session; none when it wears a disc wheel (or its wheel cannot be shared: others see the car's own).
-    game::OnlineCarExtra own_wheel(const game::OnlineCar& oc) {
-        game::OnlineCarExtra e;
-        std::string wheel = oc.kind == game::OnlineCar::Kind::Garage ? oc.wheel : std::string();
-        if (wheel.empty())
-            if (const data::ModCar* m = db_.mod_car(oc.car)) wheel = m->wheel;
+    game::WheelOffers own_wheel(const game::OnlineCar& oc) {
+        const data::ModCar* m = db_.mod_car(oc.car);
         const Vfs& vfs = *app_->vfs();
-        if (wheel.empty() || vfs.source_of("wheel/" + wheel) == "disc" || vfs.source_of("wheel/" + wheel).empty()) return e;
-        auto it = own_packages_.find("wheel:" + wheel);
-        if (it == own_packages_.end()) {
-            std::string err;
-            std::optional<Bytes> blob = game::build_wheel_package(vfs, wheel, &err);
-            std::optional<game::ModPackage> pkg = blob ? game::parse_wheel_package(*blob, &err) : std::nullopt;
-            if (!pkg || !game::validate_wheel_package(*pkg, vfs, wheel, &err)) { // others would refuse it too
-                LOG_WARN("Online: wheel %s cannot be shared: %s", wheel.c_str(), err.c_str());
-                status("Can't share " + wheel + " (" + err + "). Other players see the stock wheels.", true);
-                own_packages_["wheel:" + wheel] = {};
-                return e;
-            }
-            OwnPackage op{sha256_hex(*blob), u32(blob->size())};
-            LOG_INFO("Online: wheel %s shared (%u bytes)", wheel.c_str(), op.size);
-            net::online().offer_package(op.hash, std::move(*blob));
-            it = own_packages_.emplace("wheel:" + wheel, op).first;
-        }
-        if (it->second.hash.empty()) return e;
-        e.wheel = wheel;
-        e.wheel_package = it->second.hash;
-        e.wheel_package_size = it->second.size;
-        return e;
+        const auto labels = game::wheels_to_share(vfs, oc.kind == game::OnlineCar::Kind::Garage ? oc.wheel : std::string(),
+                                                   m ? m->wheel : std::string(), m ? m->wheel_rear : std::string());
+        std::string error;
+        auto offers = game::offer_wheels(net::online(), wheel_cache_, vfs, labels, &error);
+        if (!error.empty()) status(error, true);
+        return offers;
     }
 
     // --- mod car downloads (docs/dev/ONLINE.md "Mod cars") ---
 
-    // Our mod car's package (from the car list or the garage): built once per car, offered to the session, its hash in
+    // Our mod car's package (from any list): built once per car, offered to the session, its hash in
     // our descriptor.
     void offer_own_package(game::OnlineCar& oc) {
         auto it = own_packages_.find(oc.car);
@@ -620,8 +614,6 @@ private:
         }
         oc.package = it->second.hash;
         oc.package_size = it->second.size;
-        // Garage and arcade cars keep their kind even without a package.
-        if (oc.package.empty() && oc.kind == game::OnlineCar::Kind::Mod) oc.kind = game::OnlineCar::Kind::Disc;
     }
 
     // Our car's livery (race/custom_paints.h): its package, built once per livery (only what was painted,
@@ -668,7 +660,7 @@ private:
         return race::custom_paints()->index_of_livery(model, id) >= 0;
     }
 
-    // Other players' mod cars we lack (from their car list or garage) whose donor car is on this disc: ask once per
+    // Other players' mod cars we lack whose donor car is on this disc: ask once per
     // package (when the lobby allows mods). Their liveries as the setting says.
     void offer_downloads(const net::Session& ns) {
         const std::string liveries = app_ ? livery_setting(*app_) : "off";
@@ -677,28 +669,31 @@ private:
             const Bytes* info = ns.car_info(p.id);
             std::optional<game::OnlineCar> oc = info ? game::decode_online_car(*info) : std::nullopt;
             if (!oc) continue;
-            if (!oc->livery.empty() && liveries != "off" && !downloading_.count(oc->livery) && !livery_installed(*oc) &&
-                asked_.insert(oc->livery).second) {
+            const u32 limit = ns.package_limit(p.id);
+            if (!oc->livery.empty() && oc->livery_size <= limit && liveries != "off" && !downloading_.count(oc->livery) &&
+                !livery_installed(*oc) && asked_.insert(oc->livery).second) {
                 if (liveries == "show") start_download(p.id, p.name, *oc, true);
-                else prompts_.push_back({p.id, p.name, *oc, true, std::nullopt});
+                else prompts_.push_back({p.id, p.name, *oc, true, {}});
             }
             if (!ns.settings().allow_mods) continue;
-            // Their mod wheel, when we lack it (a mod car's own wheel too: it comes with the car's).
-            if (const Bytes* ex = ns.car_extra(p.id))
-                if (std::optional<game::OnlineCarExtra> w = game::decode_online_car_extra(*ex);
-                    w && !w->wheel_package.empty() && app_ && !app_->vfs()->exists("wheel/" + w->wheel) &&
-                    !downloading_.count(w->wheel_package) && asked_.insert(w->wheel_package).second)
-                    prompts_.push_back({p.id, p.name, *oc, false, w});
-            if (!game::mod_download_offered(db_, *oc)) continue;
+            if (app_ && !oc->wheels.empty()) {
+                auto wheels = std::move(oc->wheels);
+                std::erase_if(wheels, [&](const game::WheelOffer& o) {
+                    return o.size > limit || app_->vfs()->exists(app_->vfs()->wheel_dirs().race + o.label) ||
+                           downloading_.count(o.hash) || !asked_.insert(o.hash).second;
+                });
+                if (!wheels.empty()) prompts_.push_back({p.id, p.name, *oc, false, std::move(wheels)});
+            }
+            if (oc->package_size > limit || !game::mod_download_offered(db_, *oc)) continue;
             if (!asked_.insert(oc->package).second) continue;
-            prompts_.push_back({p.id, p.name, *oc, false, std::nullopt});
+            prompts_.push_back({p.id, p.name, *oc, false, {}});
         }
     }
 
-    void start_download(u8 player, const std::string& from, const game::OnlineCarExtra& wheel) {
-        Download& d = downloading_[wheel.wheel_package];
-        d.name = from + "'s wheel " + wheel.wheel, d.label = wheel.wheel, d.from = from, d.wheel = true;
-        net::online().request_package(wheel.wheel_package, player);
+    void start_download(u8 player, const std::string& from, const game::WheelOffer& wheel) {
+        Download& d = downloading_[wheel.hash];
+        d.name = from + "'s wheel " + wheel.label, d.from = from, d.wheel = wheel;
+        net::online().request_package(wheel.hash, player, wheel.size);
         status("Downloading " + d.name + "...", false);
     }
 
@@ -706,7 +701,7 @@ private:
         const std::string& hash = livery ? car.livery : car.package;
         const std::string name = car.name.empty() ? car.car : car.name;
         downloading_[hash] = {livery ? from + "'s livery" : name, car.car, from, livery, livery ? game::online_paint_key(db_, car) : ""};
-        net::online().request_package(hash, player);
+        net::online().request_package(hash, player, livery ? car.livery_size : car.package_size);
         status("Downloading " + downloading_[hash].name + (livery ? "" : " from " + from) + "...", false);
     }
 
@@ -716,10 +711,11 @@ private:
         const Prompt p = prompts_.front();
         prompts_.pop_front();
         if (*yes) {
-            if (p.wheel) start_download(p.player, p.name, *p.wheel);
-            else start_download(p.player, p.name, p.car, p.livery);
+            if (!p.wheels.empty()) {
+                for (const auto& wheel : p.wheels) start_download(p.player, p.name, wheel);
+            } else start_download(p.player, p.name, p.car, p.livery);
         } else {
-            if (p.wheel) status("Showing " + p.name + "'s car with stock wheels.", false);
+            if (!p.wheels.empty()) status("Skipped wheel download.", false);
             else status("Showing " + p.name + (p.livery ? "'s car without the livery." : "'s car in stock form."), false);
         }
     }
@@ -727,26 +723,21 @@ private:
     void render_prompt(Ui& ui) {
         const Prompt& p = prompts_.front();
         const std::string& name = p.car.name.empty() ? p.car.car : p.car.name;
-        if (p.wheel) render_download_question(ui, {DownloadKind::Wheels, p.name, p.wheel->wheel, p.wheel->wheel_package_size});
+        if (!p.wheels.empty()) render_wheel_question(ui, p.name, p.wheels);
         else if (p.livery) render_download_question(ui, {DownloadKind::Livery, p.name, name, p.car.livery_size});
         else render_download_question(ui, {DownloadKind::Car, p.name, name, p.car.package_size});
     }
 
     void install_download(App& app, const std::string& hash) {
         auto it = downloading_.find(hash);
-        std::optional<Bytes> blob = net::online().take_package(hash);
-        if (it == downloading_.end() || !blob) return;
+        if (it == downloading_.end()) return; // the shared lobby takes the course's package
+        auto blob = net::online().take_package(hash);
+        if (!blob) return;
         Download d = it->second;
         downloading_.erase(it);
         std::string err;
         if (d.wheel) {
-            std::optional<game::ModPackage> pkg = game::parse_wheel_package(*blob, &err);
-            if (!pkg || !game::validate_wheel_package(*pkg, *app.vfs(), d.label, &err)) {
-                LOG_WARN("Online: refused %s: %s", d.name.c_str(), err.c_str());
-                status("Refused " + d.name + ": " + err, true);
-                return;
-            }
-            std::optional<std::string> dir = game::install_mod_package(*pkg, hash, app.mods_dir(), "Wheel " + d.label, d.from, &err);
+            auto dir = game::install_wheel_package(*d.wheel, *blob, *app.vfs(), app.mods_dir(), d.from, &err);
             if (!dir) {
                 status("Could not install " + d.name + ": " + err, true);
                 return;
@@ -758,6 +749,7 @@ private:
         }
         if (d.livery) {
             std::optional<game::LiveryPackage> lp = game::parse_livery_package(*blob, &err);
+            blob.reset();
             if (!lp || !game::validate_livery_package(*lp, *app.vfs(), d.model, &err, &db_)) {
                 LOG_WARN("Online: refused %s: %s", d.name.c_str(), err.c_str());
                 status("Refused " + d.name + ": " + err, true);
@@ -774,6 +766,7 @@ private:
             return;
         }
         std::optional<game::ModPackage> pkg = game::parse_mod_package(*blob, &err);
+        blob.reset();
         if (!pkg || !game::validate_mod_package(*pkg, db_, d.label, &err)) {
             LOG_WARN("Online: refused %s's package for %s: %s", d.from.c_str(), d.label.c_str(), err.c_str());
             status("Refused " + d.name + ": " + err, true);
@@ -785,6 +778,11 @@ private:
             return;
         }
         LOG_INFO("Online: installed %s from %s in %s", d.label.c_str(), d.from.c_str(), dir->c_str());
+        reload_mods(app);
+        status("Installed " + d.name + " (from " + d.from + ")", false);
+    }
+
+    void reload_mods(App& app) {
         // Mount it and reload the cars (the race screen loads its own database from the VFS).
         // A mod's arcade variant and its regular entry share a label. Keep the selected variant too.
         const Entry keep = cars_.empty() ? Entry{} : cars_[size_t(car_sel_)];
@@ -795,21 +793,13 @@ private:
         for (size_t i = 0; i < cars_.size(); ++i)
             if (cars_[i].label == keep.label && cars_[i].arcade == keep.arcade && cars_[i].garage == keep.garage)
                 car_sel_ = int(i);
-        status("Installed " + d.name + " (from " + d.from + ")", false);
     }
-
-    // The label an entry is remembered by: an arcade car's own, else its car's.
 
     static int find(const std::vector<Entry>& v, const std::string& label, int fallback) {
         for (size_t i = 0; i < v.size(); ++i)
             if (!v[i].arcade.empty() && (v[i].arcade == label || v[i].arcade == "_" + label)) return int(i);
         for (size_t i = 0; i < v.size(); ++i)
             if (v[i].label == label || v[i].label == "_" + label || v[i].model == label) return int(i);
-        return fallback;
-    }
-    int find_course(const std::string& label, int fallback) const {
-        for (size_t i = 0; i < courses_.size(); ++i)
-            if (courses_[i].label == label || courses_[i].label == "_" + label) return int(i);
         return fallback;
     }
     const std::string& car_label() const { static const std::string none; return cars_.empty() ? none : cars_[size_t(car_sel_)].label; }
@@ -876,7 +866,6 @@ private:
         return allowed == game::kTireTypes ? "All types" :
             std::to_string(allowed) + " of " + std::to_string(game::kTireTypes) + " types";
     }
-    enum LobbyFooter { kFootLeave };
 
     static constexpr int kPowerSteps[] = {0, 200, 250, 300, 350, 400, 450, 500, 600, 700};
     static constexpr int kPowerCount = int(sizeof(kPowerSteps) / sizeof(kPowerSteps[0]));
@@ -936,7 +925,6 @@ private:
     // Entry `index`'s tire types (game::online_tire_choices, found once per car list) that `mask` allows.
     std::vector<int> allowed_tires(int index, u16 mask) const {
         if (index < 0 || size_t(index) >= cars_.size()) return {};
-        if (tire_choices_.size() != cars_.size()) tire_choices_.assign(cars_.size(), std::nullopt);
         std::optional<std::vector<int>>& all = tire_choices_[size_t(index)];
         if (!all) all = game::online_tire_choices(db_, car_at(index, 0));
         std::vector<int> out;
@@ -994,10 +982,11 @@ private:
 
     void push_settings() {
         net::Settings st;
-        st.course = course_label();
+        prepare_course(st);
         st.laps = laps_;
         st.allow_mods = rules_.allow_mods;
         st.ghost_ping_ms = ghost_ms_;
+        st.hud_overlays = hud_overlays_;
         st.stock_only = rules_.stock_only;
         st.max_ps = u16(rules_.max_ps);
         st.car_class = u8(rules_.car_class), st.category = u8(rules_.category);
@@ -1024,7 +1013,7 @@ private:
             if (cross) open_tire_rules(app);
             return;
         case kWear:
-            if (!ns.is_host() || (!h && !cross)) break;
+            if (!ns.is_host()) break;
             tire_wear_ = !tire_wear_;
             push_settings();
             break;
@@ -1042,7 +1031,7 @@ private:
                 picker_sound(app, "ok");
                 break;
             }
-            if (!ns.is_host() || !h) break;
+            if (!ns.is_host()) break;
             cpu_grid_.set_limit(cpu_limit(ns));
             if (cpu_grid_.limit() == 0) break;
             cpu_grid_.set_count(std::clamp(cpu_grid_.shown() + (h > 0 ? 1 : -1), 0, cpu_grid_.limit()));
@@ -1055,14 +1044,13 @@ private:
                 picker_sound(app, "ok");
                 break;
             }
-            if (!h) break;
             car_sel_ = (car_sel_ + h % int(cars_.size()) + int(cars_.size())) % int(cars_.size());
             paint_ = 0;
             load_tune(app);
             announce_car();
             break;
         case kTires: {
-            if (cars_.empty() || ready || (!h && !cross)) break;
+            if (cars_.empty() || ready) break;
             const std::vector<int> ok = allowed_tires(car_sel_, rules_of(ns).tires);
             if (ok.empty()) {
                 status("The host allows none of this car's tires", true);
@@ -1085,20 +1073,22 @@ private:
             }
             open_page(Page::Tuning);
             tune_sel_ = tune_top_ = 0;
-            drag_scroll_ = -1;
             picker_sound(app, "ok");
             break;
-        case kColour:
-            if (!h || ready || garage_selected()) break; // a garage car keeps its own paint
-            paint_ = (paint_ + (h > 0 ? 1 : -1) + paint_count()) % paint_count();
+        case kColour: {
+            if (ready || garage_selected()) break;
+            const int count = paint_count();
+            if (count < 2) break;
+            paint_ = (paint_ + (h > 0 ? 1 : -1) + count) % count;
             announce_car();
             break;
+        }
         case kGearbox:
-            if (h || cross) manual_ = !manual_;
+            manual_ = !manual_;
             break;
         case kAsm:
         case kTcs: // our own car's, Ready or not
-            if (h || cross) toggle_aid(row == kAsm);
+            toggle_aid(row == kAsm);
             break;
         default: break;
         }
@@ -1182,18 +1172,6 @@ private:
         return out;
     }
 
-    void draw_course_card(Ui&, const std::string& label, const SDL_FRect& still) override {
-        if (!art_.course_still(*app_, label, still, true)) art_.course_icon(*app_, label, still);
-    }
-    std::string car_card_name() const override { return cars_.empty() ? "" : cars_[size_t(car_sel_)].name; }
-    void draw_car_card(Ui&, const SDL_FRect& view) override {
-        if (cars_.empty()) return;
-        const Entry& car = cars_[size_t(car_sel_)];
-        const int paint = car.garage >= 0 ? car.paint : paint_;
-        if (!lobby_preview_.draw(*app_, view, db_, car, paint, art_))
-            if (!art_.car_icon(*app_, car_icon_name(car), view)) art_.car_icon(*app_, car.label, view);
-    }
-
     LobbyRow lobby_row(int id) override {
         App& app = *app_;
         const net::Session& ns = net::online();
@@ -1203,8 +1181,9 @@ private:
         LobbyRow r;
         switch (id) {
         case kCpu:
-            r = lobby_row_of(kCpu, host ? "Manage CPU cars" : "View CPU cars", cpu_summary(ns), true, host && cpu_limit(ns) > 0,
+            r = lobby_row_of(kCpu, "CPU cars", cpu_summary(ns), true, host && cpu_limit(ns) > 0,
                              host ? "{Cross}: edit lineup   {Left/Right}: remove / add CPU cars" : "{Cross}: view lineup");
+            r.opens = true;
             break;
         case kWear: {
             const bool wear = host ? tire_wear_ : ns.settings().tire_wear;
@@ -1230,20 +1209,13 @@ private:
             const std::string problem = ns.joined() ? rule_problem(ns) : "";
             r = lobby_row_of(kCar, "Change car", entry_name(cars_[size_t(car_sel_)]), !ready, !ready,
                              problem.empty() ? (ready ? "Unready to change your car" : "{Cross}: choose a car") : problem);
+            r.opens = !ready;
             r.hint_color = problem.empty() ? colors::kDim : colors::kBad;
             break;
         }
         case kColour: {
-            std::vector<PaintInfo> pal = cars_.empty() ? std::vector<PaintInfo>{} : car_picker_.paints(app, cars_[size_t(car_sel_)]);
-            const int cur = garage_selected() ? 0 : std::clamp(paint_, 0, std::max(0, int(pal.size()) - 1));
-            const std::string pname = pal.empty() ? "" : pal[size_t(cur)].name;
-            if (garage_selected()) r = lobby_row_of(kColour, "Color", pname.empty() ? "Garage car's paint" : pname, false, false);
-            else
-                r = lobby_row_of(kColour, "Color",
-                                 (pname.empty() ? "" : pname + "  ") + std::to_string(paint_ + 1) + " of " + std::to_string(paint_count()),
-                                 !ready, !ready);
-            r.indent = 26;
-            break;
+            const auto paints = cars_.empty() ? std::vector<PaintInfo>{} : car_picker_.paints(app, cars_[size_t(car_sel_)]);
+            return lobby_paint_row(kColour, paints, paint_, garage_selected(), ready);
         }
         case kTires: {
             if (cars_.empty()) return lobby_row_of(kTires, "My tires", "-", false, false);
@@ -1334,8 +1306,8 @@ private:
             if (cross) open_tire_rules(app);
             return;
         }
-        if (!ns.is_host() || (!h && !cross)) return;
-        const int step = h ? (h > 0 ? 1 : -1) : 1; // Cross steps forward
+        if (!ns.is_host()) return;
+        const int step = h < 0 ? -1 : 1; // Cross steps forward
         auto cycle = [&](int& v, int n) { v = (v + step + n + 1) % (n + 1); };
         game::CarRules& r = rules_;
         switch (row) {
@@ -1370,7 +1342,7 @@ private:
         const game::CarRules r = rules_of(ns);
         auto only = [](const std::string& name, int rule) { return capitalized(name + (rule ? " only" : "")); };
         RowsPage p;
-        p.title = "CAR RULES", p.hint = host ? "Which cars may race in your lobby" : "The host sets them";
+        p.title = "Car rules", p.hint = host ? "" : "Set by host";
         p.text = host ? "Every car must meet these rules before its player can ready up." : "Your car must meet these rules before you can ready up.";
         // (a rule: its arrows the host's)
         auto rule = [&](const char* label, std::string value, const char* help) { p.rows.push_back({label, std::move(value), help, "", host, host}); };
@@ -1399,7 +1371,6 @@ private:
             p.notes.push_back({32, Ui::clip(entry_name(cars_[size_t(car_sel_)]) + (why.empty() ? std::string(" is allowed") : ": " + why), 580 - x),
                                why.empty() ? colors::kGood : colors::kBad, x});
         }
-        p.keys = host ? "{Up/Down}: choose   {Left/Right}: change" : "{Up/Down}: choose", p.back = "back to the lobby";
         render_rows_page(ui, p, rules_sel_);
     }
 
@@ -1422,14 +1393,12 @@ private:
             picker_sound(app, "cancel");
             return;
         }
-        if (!ns.is_host() || (!h && !cross)) return;
+        if (!ns.is_host()) return;
         if (row == kTAll) {
             if (!cross) return;
             rules_.tires = game::kAllTires;
-        } else if (row >= 0 && row < game::kTireTypes) {
-            rules_.tires ^= u16(1u << row);
         } else {
-            return;
+            rules_.tires ^= u16(1u << row);
         }
         picker_sound(app, "cursor");
         push_settings();
@@ -1440,7 +1409,7 @@ private:
         const bool host = ns.is_host();
         const game::CarRules r = rules_of(ns);
         RowsPage p;
-        p.title = "ALLOWED TIRES", p.hint = host ? "Which tires players may choose" : "The host sets them", p.value_x = 250;
+        p.title = "Allowed tires", p.hint = host ? "" : "Set by host", p.value_x = 250;
         p.text = r.dirt_course ? "Dirt course: every car races on dirt tires, whatever is allowed here."
                                : "Every car must be on allowed tires before its player can ready up.";
         std::vector<int> mine;
@@ -1455,7 +1424,6 @@ private:
         p.back = tires_return_ == Page::Lobby ? "back to the lobby" : "back to the rules";
         p.rows.push_back({"Allow all tires", "", "", "", host, false, true});
         p.rows.push_back({capitalized(p.back)});
-        p.keys = host ? "{Up/Down}: choose   {Left/Right} or {Cross}: allow or not" : "{Up/Down}: choose";
         render_rows_page(ui, p, tires_sel_);
     }
 
@@ -1558,7 +1526,7 @@ private:
         game::GarageCar real, work;
         if (!tuning_cars(real, work)) return close_tuning(app);
         const std::vector<int> rows = tune_rows(real, work);
-        update_list_page(app.menu(), tune_sel_, tune_top_, int(rows.size()), [&](int row, int h, bool cross) { tune_action(app, rows[size_t(row)], h, cross); });
+        update_list_page(app.menu(), tune_sel_, tune_top_, int(rows.size()), [&](int row, int h, bool cross) { tune_action(app, rows[size_t(row)], h, cross, real, work); });
     }
 
     void close_tuning(App& app) {
@@ -1567,17 +1535,14 @@ private:
     }
 
     // Left / Right on a slider row moves it (L1 / R1 by ten), Cross on the other rows does them.
-    void tune_action(App& app, int row, int h, bool cross) {
+    void tune_action(App& app, int row, int h, bool cross, const game::GarageCar& real, game::GarageCar& work) {
         if (row == kTuneBack) {
             if (cross) close_tuning(app);
             return;
         }
-        net::Session& ns = net::online();
-        const net::Player* me = ns.my_id() >= 0 ? ns.player(u8(ns.my_id())) : nullptr;
-        if (me && me->ready && !ns.is_host()) return; // Ready: the car is fixed
+        if (my_ready()) return; // Ready: the car is fixed
         game::GtModeSession* gs = game::gt_mode_session();
-        game::GarageCar real, work;
-        if (!gs || !tuning_cars(real, work)) return;
+        if (!gs) return;
         if (row == kTuneStock || row == kTuneGarage) {
             if (!cross) return;
             if (row == kTuneStock) work.settings = sim::stock_settings(db_, real.car, real.parts);
@@ -1603,10 +1568,9 @@ private:
         game::GarageCar real, work;
         if (!gs || !tuning_cars(real, work)) return ui.fill(0, 20, Ui::kWidth, Ui::kHeight - 36, colors::kBackground);
         const Entry& e = cars_[size_t(car_sel_)];
-        const net::Player* me = ns.my_id() >= 0 ? ns.player(u8(ns.my_id())) : nullptr;
-        const bool ready = me && me->ready && !ns.is_host();
+        const bool ready = my_ready();
         ListPage p;
-        p.title = "CAR SETTINGS", p.hint = entry_name(e);
+        p.title = "Car settings", p.hint = entry_name(e);
         p.text = ready           ? "Unready to change your settings."
                  : e.garage >= 0 ? "Changes apply to online races only. Your garage car is not changed."
                                  : "Changes apply to online races only.";
@@ -1628,7 +1592,6 @@ private:
         }
         if (rows.size() <= 3) p.empty = "This car's parts have no adjustable settings.";
         if (rules_of(ns).stock_settings && now != stock) p.warning = "The host allows stock settings only.";
-        p.keys = "{Up/Down}: choose   {Left/Right}: change   {L1}/{R1}: by ten", p.back = "back to the lobby";
         render_list_page(ui, p, tune_sel_, tune_top_);
     }
 
@@ -1704,12 +1667,11 @@ private:
         return car_problem(ns, i, true);
     }
     // How many cars a course's grid holds (0: unknown).
-    int grid_size(const std::string& course) {
+    int grid_size(const std::string& course) const {
         auto [it, fresh] = grid_sizes_.try_emplace(course, 0);
         if (fresh && app_ && app_->vfs()) it->second = course_field_size(*app_->vfs(), course);
         return it->second;
     }
-    int grid_size(const std::string& course) const { return const_cast<OnlineScreen*>(this)->grid_size(course); }
     // Room for CPU cars: the course's field (course_field_size: up to 32 cars) less the players.
     int cpu_limit(const net::Session& ns) const {
         const int slots = grid_size(ns.is_host() ? course_label() : ns.course());
@@ -1801,7 +1763,7 @@ private:
     // "None", "3 - Hard", "2 - mixed skills".
     std::string cpu_summary(const net::Session& ns) const {
         const std::vector<net::Settings::CpuCar>& cpu = ns.settings().cpu;
-        if (cpu.empty()) return ns.is_host() && cpu_limit(ns) == 0 ? "None: the grid is full" : "None";
+        if (cpu.empty()) return ns.is_host() && cpu_limit(ns) == 0 ? "Grid full" : "None";
         const bool same = std::all_of(cpu.begin(), cpu.end(), [&](const net::Settings::CpuCar& c) { return c.skill == cpu[0].skill; });
         return std::to_string(cpu.size()) + " - " + (same ? OpponentGrid::skill_name(cpu[0].skill, concept_disc()) : "Mixed skills");
     }
@@ -1826,12 +1788,12 @@ private:
             picking_cpu_ = a.pick;
             const OpponentGrid::Car& c = cpu_grid_.car(a.pick);
             assign_classes();
-            car_picker_.open(app, art_, db_, cars_, std::max(0, c.car), c.paint,
+            car_picker_.open(app, art_, db_, cars_, c.car, c.paint,
                              [this](int i, int) {
                                  const std::string why = cpu_car_problem(net::online(), i);
                                  return why.empty() ? std::string() : "Not for CPU cars here: " + why;
                              },
-                             [this](int i) { return cpu_car_problem(net::online(), i).empty(); });
+                             [this](int i) { return cpu_car_problem(net::online(), i).empty(); }, CarPages::Entry::Makers);
             page_ = Page::Cars;
             picker_sound(app, "ok");
         }
@@ -1846,10 +1808,10 @@ private:
 
     // --- pickers ---
 
-    void open_car_picker(App& app) {
+    void open_car_picker(App& app, CarPages::Entry entry = CarPages::Entry::Makers) {
         assign_classes();
         car_picker_.open(app, art_, db_, cars_, car_sel_, paint_, [this](int i, int paint) { return car_note(i, paint); },
-                         [this](int i) { return car_problem(net::online(), i).empty(); });
+                         [this](int i) { return car_problem(net::online(), i).empty(); }, entry);
         page_ = Page::Cars;
     }
 
@@ -1869,8 +1831,7 @@ private:
         }
         back_to_lobby();
         remember(); // the page's view and filter
-        const net::Player* me = net::online().my_id() >= 0 ? net::online().player(u8(net::online().my_id())) : nullptr;
-        if (r != CarPicker::Result::Chosen || (me && me->ready && !net::online().is_host())) return;
+        if (r != CarPicker::Result::Chosen || my_ready()) return;
         car_sel_ = car_picker_.car();
         paint_ = cars_[size_t(car_sel_)].garage >= 0 ? 0 : car_picker_.paint();
         load_tune(app);
@@ -1898,11 +1859,8 @@ private:
 
     // A course's length in metres from the arcade course lists (0 = unknown).
     u32 course_length(const std::string& label) const {
-        if (game::GtModeSession* gs = game::gt_mode_session())
-            for (const auto& [game_name, list] : gs->gt().data().arcade_courses)
-                for (const game::GtData::ArcadeCourse& c : list)
-                    if (c.course == label && c.length_m) return c.length_m;
-        return 0;
+        auto* gs = game::gt_mode_session();
+        return gs ? arcade_course_length(gs->gt().data(), label) : 0;
     }
 
     // --- race ---
@@ -1966,7 +1924,7 @@ private:
             if (!script_page_opened_ && page_ == Page::Lobby) {
                 script_page_opened_ = true;
                 if (script_.page == "cars" || script_.page == "makers" || script_.page == "classes") {
-                    open_car_picker(app);
+                    open_car_picker(app, script_.page == "cars" ? CarPages::Entry::Model : CarPages::Entry::Makers);
                     if (script_.page != "cars") {
                         car_picker_.set_by_class(script_.page == "classes");
                         car_picker_.refresh(app);
@@ -1991,11 +1949,11 @@ private:
             return;
         }
         const net::Player* me = ns.player(u8(ns.my_id()));
-        if (!ns.is_host() && me && !me->ready && ns.in_lobby() && prompts_.empty() && downloading_.empty() &&
+        if (!ns.is_host() && me && !me->ready && ns.in_lobby() && ns.course_ready() && prompts_.empty() && downloading_.empty() &&
             remote_car_problem(ns).empty())
             ns.set_ready(true);
         if (ns.is_host() && !script_started_ && int(ns.players().size()) >= script_.players && ns.all_ready() &&
-            prompts_.empty() && remote_car_problem(ns).empty()) {
+            prompts_.empty() && course_problem().empty() && remote_car_problem(ns).empty()) {
             script_started_ = true;
             ns.load();
         }
@@ -2009,7 +1967,6 @@ private:
     Script script_;
     bool script_connected_ = false, script_started_ = false, script_code_written_ = false, script_page_opened_ = false;
     data::CarDatabase db_;
-    race::CarColors colors_;
     std::vector<Entry> cars_;
     std::vector<std::string> favorites_; // the player's favorite cars, in the order added (config [online] favorite_cars)
     bool favorite(const PickerCar& c) const {
@@ -2018,7 +1975,6 @@ private:
     mutable std::vector<std::optional<game::CarFacts>> facts_; // per cars_ entry, built on use
     mutable std::map<Bytes, Here> here_;                       // other players' cars, by descriptor
     PickerArt art_;
-    CarTurntable lobby_preview_;
     CarPicker car_picker_;
     CoursePicker course_picker_;
     int car_sel_ = 0, paint_ = 0;
@@ -2028,13 +1984,14 @@ private:
         std::string hash; // empty: the car cannot be shared
         u32 size = 0;
     };
+    game::WheelCache wheel_cache_;
     std::map<std::string, OwnPackage> own_packages_; // by car label
     struct Prompt {
         u8 player = 0;
         std::string name;
         game::OnlineCar car;
         bool livery = false; // its livery, not a mod car
-        std::optional<game::OnlineCarExtra> wheel; // its mod wheel, not a mod car
+        game::WheelOffers wheels; // missing rims offered together
     };
     std::deque<Prompt> prompts_;
     std::set<std::string> asked_; // package hashes already offered to the user
@@ -2042,14 +1999,14 @@ private:
         std::string name, label, from;
         bool livery = false;
         std::string model; // a livery's: the body it must be for
-        bool wheel = false; // a mod wheel (label: the wheel's)
+        std::optional<game::WheelOffer> wheel{};
     };
     std::map<std::string, Download> downloading_; // by package hash
     game::CarRules rules_; // the host's rules (as set here; without dirt_course)
     OpponentGrid cpu_grid_; // the host's CPU cars (as set here, kept in [online_cpu])
     OpponentGrid cpu_view_; // everyone else's view of the host's
     int picking_cpu_ = -1;  // the CPU car whose car page is open
-    std::map<std::string, int> grid_sizes_; // by course label
+    mutable std::map<std::string, int> grid_sizes_; // by course label
     bool tire_wear_ = false; // the host's
     // The chosen car's lobby tires (a tire type; -1: its own) and settings (none: its own), kept per car ([online_tune]).
     int lobby_tires_ = -1;
@@ -2064,7 +2021,7 @@ private:
 
 std::unique_ptr<Screen> make_online_lobby_screen() { return std::make_unique<OnlineScreen>(); }
 
-GT3R_REGISTER_PLAYER_SCREEN(online, "online", "Online battle", "Race other players over a LAN or the internet (i.LINK Battle).", 2,
+GT3R_REGISTER_PLAYER_SCREEN(online, "online", "Online battle", "Race other players over a LAN or the internet.", 2,
                      [] { return make_online_lobby_screen(); });
 
 } // namespace gt3r

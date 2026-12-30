@@ -1,6 +1,5 @@
 #include "game/livery_package.h"
 
-#include "base/config.h"
 #include "base/file.h"
 #include "formats/model/gtm1.h"
 #include "formats/png_reader.h"
@@ -23,6 +22,12 @@ namespace {
 
 constexpr char kMagic[8] = {'G', 'T', '3', 'R', 'L', 'I', 'V', '1'};
 
+size_t serialized_size(const LiveryPackage& pkg) {
+    size_t n = sizeof kMagic + 2;
+    for (const auto& f : pkg.files) n += 1 + f.name.size() + 4 + f.data.size();
+    return n;
+}
+
 bool fail(std::string* error, const std::string& m) {
     if (error) *error = m;
     return false;
@@ -41,11 +46,10 @@ std::string clean(std::string s) {
     return s;
 }
 
-std::string livery_ini(const race::CustomPaint& p, const std::string& from) {
+std::string livery_ini(const race::CustomPaint& p) {
     std::string s = "[livery]\nname = " + clean(p.name) + "\nauthor = " + clean(p.author) + "\nmodel = " + p.model +
                     "\npaint = " + std::to_string(p.finish) + "\n";
     if (p.colour) s += "color = " + race::rgb_text(p.rgb) + "\n";
-    if (!from.empty()) s += "from = " + clean(from) + "\n";
     return s;
 }
 
@@ -69,9 +73,8 @@ std::optional<Bytes> build_livery_package(const race::CustomPaint& p, const Live
         return std::nullopt;
     }
     LiveryPackage pkg;
-    const std::string ini = livery_ini(p, {});
+    const std::string ini = livery_ini(p);
     pkg.files.push_back({"livery.ini", Bytes(ini.begin(), ini.end())});
-    size_t total = ini.size();
     for (const auto& [key, path] : texture_pack::pictures_in(p.file.substr(0, slash))) {
         auto t = textures.find(key);
         if (t == textures.end()) continue; // (a picture for another car's texture: never shown on this one)
@@ -96,13 +99,11 @@ std::optional<Bytes> build_livery_package(const race::CustomPaint& p, const Live
             fail(error, "more than " + std::to_string(kMaxLiveryFiles - 1) + " pictures");
             return std::nullopt;
         }
-        Bytes out = encode_png(pic.width, pic.height, pic.rgba);
-        total += out.size();
-        if (total > kMaxLiveryBytes) {
-            fail(error, "more than " + std::to_string(kMaxLiveryBytes >> 20) + " MB of pictures");
+        pkg.files.push_back({"p-" + texture_pack::key_name(key) + ".png", encode_png(pic.width, pic.height, pic.rgba)});
+        if (serialized_size(pkg) > kMaxLiveryBytes) {
+            fail(error, "livery package exceeds " + std::to_string(kMaxLiveryBytes >> 20) + " MiB");
             return std::nullopt;
         }
-        pkg.files.push_back({"p-" + texture_pack::key_name(key) + ".png", std::move(out)});
     }
     if (pkg.files.size() == 1) {
         fail(error, "nothing painted");
@@ -113,6 +114,7 @@ std::optional<Bytes> build_livery_package(const race::CustomPaint& p, const Live
 
 Bytes serialize_livery_package(const LiveryPackage& p) {
     net::Writer w;
+    w.data.reserve(serialized_size(p));
     w.bytes(ByteSpan(reinterpret_cast<const u8*>(kMagic), sizeof kMagic));
     w.u16_(u16(p.files.size()));
     for (const LiveryPackage::File& f : p.files) {
@@ -120,11 +122,11 @@ Bytes serialize_livery_package(const LiveryPackage& p) {
         w.u32_(u32(f.data.size()));
         w.bytes(f.data);
     }
-    return w.data;
+    return std::move(w.data);
 }
 
 std::optional<LiveryPackage> parse_livery_package(ByteSpan blob, std::string* error) {
-    if (blob.size() > kMaxLiveryBytes + 64 * 1024 || blob.size() < sizeof kMagic + 2 ||
+    if (blob.size() > kMaxLiveryBytes || blob.size() < sizeof kMagic + 2 ||
         std::memcmp(blob.data(), kMagic, sizeof kMagic) != 0) {
         fail(error, "not a livery package");
         return std::nullopt;
@@ -136,12 +138,11 @@ std::optional<LiveryPackage> parse_livery_package(ByteSpan blob, std::string* er
         return std::nullopt;
     }
     LiveryPackage p;
-    size_t total = 0;
     for (u16 i = 0; i < n && r.ok(); ++i) {
         LiveryPackage::File f;
         f.name = r.str();
         const u32 size = r.u32_();
-        if (!r.ok() || size > r.remaining() || (total += size) > kMaxLiveryBytes) {
+        if (!r.ok() || size > r.remaining()) {
             fail(error, "package truncated or too large");
             return std::nullopt;
         }
@@ -173,7 +174,7 @@ bool validate(const LiveryPackage& p, const LiveryTexturesOf& textures_of, const
             continue;
         }
         const std::optional<u64> key = texture_pack::key_in_file_name(f.name);
-        if (!key || f.name.size() < 4 || to_lower(f.name.substr(f.name.size() - 4)) != ".png")
+        if (!key)
             return fail(error, f.name + ": only livery.ini and pictures named by a key");
         pictures.emplace_back(*key, &f);
     }

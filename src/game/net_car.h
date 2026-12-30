@@ -19,6 +19,7 @@
 // region's data) can tell.
 
 #include "base/bytes.h"
+#include "game/wheel_offer.h"
 #include "disc/region.h"
 #include "net/protocol.h"
 #include "sim/car_spec.h"
@@ -54,6 +55,7 @@ struct OnlineCar {
     sim::CarSettings settings;
     float engine_wear_m = 0, oil_m = 0; // CarCondition (engine output factor)
     std::string wheel;                  // fitted wheel (wheel/<label>), "" = stock
+    WheelOffers wheels; // optional downloads, independent of the car package
     // Mod car. Garage and arcade packages and every donor travel after the digest, only with it.
     std::string package; // lower-case hex SHA-256 of the car's package
     u32 package_size = 0;
@@ -62,8 +64,7 @@ struct OnlineCar {
     std::string arcade; // arcade car label (table 35), e.g. "nsx_s_zero_97_290"
     // Chosen in the lobby (docs/dev/ONLINE.md "Tires and settings"): a disc, mod or arcade car's tires (a tire type,
     // kTireTypes; -1: the car's own) and a disc or mod car's settings (none: its parts' stock settings). A garage car
-    // carries both in its parts and settings. They travel after the digest (older games ignore them, and build another
-    // digest).
+    // carries both in its parts and settings. Lobby choices travel after the digest.
     int tires = -1;
     std::optional<sim::CarSettings> tune;
     // A custom colour (race/custom_paints.h; docs/dev/ONLINE.md "Custom colours"), bytes R, G, B: `paint` is then its finish
@@ -75,34 +76,18 @@ struct OnlineCar {
     // without it see `paint` (and the colour).
     std::string livery;
     u32 livery_size = 0;
-    // The owner's online_car_digest (absent from older games' descriptors; a protocol-3 game's held another digest, but
-    // those games cannot join a protocol-4 lobby).
+    // The owner's online_car_digest when the car's parameter block can be built.
     std::optional<std::array<u8, 32>> digest;
 };
 
 constexpr size_t kMaxOnlineCarBytes = 1024;
-
-// What travels beside a car's descriptor in its own message (net::Msg::CarExtra; docs/dev/ONLINE.md "Mod wheels"),
-// which older games ignore: the car's mod wheel and its package (game/wheel_package.h), so a player who lacks the wheel
-// can download it. The wheel is the one the car wears (a garage car's fitted wheel, a mod car's own); none: no mod
-// wheel.
-struct OnlineCarExtra {
-    std::string wheel;         // the mod wheel's label (vfs/mod_wheels.h)
-    std::string wheel_package; // lower-case hex SHA-256 of its package
-    u32 wheel_package_size = 0;
-    bool operator==(const OnlineCarExtra&) const = default;
-};
-Bytes encode_online_car_extra(const OnlineCarExtra& e);
-std::optional<OnlineCarExtra> decode_online_car_extra(ByteSpan data); // nullopt on malformed input
 
 // A mod car from the maker list, or a garage or arcade car carrying a mod package.
 inline bool online_car_is_mod(const OnlineCar& c) {
     return c.kind == OnlineCar::Kind::Mod ||
            ((c.kind == OnlineCar::Kind::Garage || c.kind == OnlineCar::Kind::Arcade) && !c.package.empty());
 }
-// Whether this machine offers another player's mod car for download: a mod car with its package that is not installed
-// here, whose donor is a disc car of this database. One whose donor is not known (an older game's descriptor) is not
-// offered.
+// Offer a missing mod car when its package is known and its donor is a disc car of this database.
 bool mod_download_offered(const data::CarDatabase& db, const OnlineCar& c);
 
 Bytes encode_online_car(const OnlineCar& c);
@@ -309,7 +294,7 @@ CarFacts online_car_facts(const data::CarDatabase& db, const GtData* gd, const O
 // A car's class online: the class list it is in, else as GT3 classes a garage car in Single
 // Race: on a dirt course a rally car, on a road course by its weight per power. 0 = unknown.
 int car_class(const CarFacts& f, bool dirt_course);
-// "Class A, 4.2 kg/PS", "Class S, arcade car", "Rally cars, dirt course".
+// "Class A, 4.2 kg/PS", "Class S, class list", "Rally cars, dirt course".
 std::string car_class_text(const CarFacts& f, bool dirt_course);
 
 // Whether a car may race under a lobby's rules; `why` says what breaks them. A car that is not

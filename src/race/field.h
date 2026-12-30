@@ -66,6 +66,8 @@ struct ExactHuman {
     bool asm_on = true, tcs_on = true; // the Options' ASM / TCS (entry + 0x20F0 / + 0x20F4)
     sim::EngineCondition condition;    // the run's start
     float dirt = 0;                    // the car's dirt (condition word 3)
+    // Quick race: the tyre stage chosen for the car (game::kTireTypes' stages, fit_chosen_tires), -1 its own tyres.
+    int tires = -1;
 };
 
 // A race on the exact core (exact_field.h): GT3's own race step, cars and race flow.
@@ -102,7 +104,8 @@ struct ExactFieldOptions {
     // playing the run's recording (RaceRecord::run_recording: every frame but the last, then empty ones). The screen draws it
     // from the race (exact_ghost).
     std::shared_ptr<const sim::exact::RaceRecord> ghost;
-    // The solo modes (kind TimeTrial, License, MachineTest, FreeRun, FreePractice: the player alone, no opponents) and the race
+    // The solo modes (kind TimeTrial, License, MachineTest, FreeRun, FreePractice: the player alone, no opponents; free
+    // practice may keep the race's field) and the race
     // information's words they read: the session's best sector times and lap (race info + 0x8AC .. + 0x8BC, ms; 0x157529FF
     // none: the visit's, the screen carries them from run to run), the licence test's judging times (gold, silver, bronze;
     // ms), a licence test that is not judged (+0x80), the speed display's unit ([0x2F59D8]: 0 km/h, 1 mph).
@@ -163,6 +166,8 @@ struct FieldConfig {
     // ("" or past the list: the race's), and the race without its event's rubber band.
     std::vector<std::string> opponent_skills;
     bool no_rubber_band = false;
+    // Quick race: each opponent's chosen tyre stage (fit_chosen_tires), -1 or past the list: its own tyres.
+    std::vector<int> opponent_tires;
     // Each opponent's car as raced (an online race's CPU car: as every machine builds it, exact_online_source); an empty label
     // or past the list: its label in `opponents`.
     std::vector<ExactCarSource> opponent_sources;
@@ -245,12 +250,14 @@ public:
     virtual ~RaceField() = default;
 
     virtual RaceVehicle& player() = 0;
-    // The player's start pose (behind the opponents).
+    // The player's start pose (its place on the grid).
     virtual TrackPose player_grid() const = 0;
 
     // Opponents (index 0..n-1).
     virtual int opponents() const = 0;
     virtual const std::string& opponent_label(int i) const = 0;
+    // Equipped tire records, indexed like Standing::car. Resolved only by HUDs which need them.
+    virtual std::array<u64, 2> tire_parts(int) const { return {}; }
     virtual const std::string& opponent_model(int i) const = 0; // cars/day/<model>
     virtual const sim::VehicleState& opponent_state(int i) const = 0;
     virtual const sim::VehicleState& opponent_prev_state(int i) const = 0; // before the last tick (interpolation)
@@ -287,8 +294,7 @@ public:
     virtual std::optional<sim::EngineCondition> opponent_condition(int i) const { (void)i; return std::nullopt; }
     // Player 2's race pad for the next step (RaceVehicle::set_pad).
     virtual void set_second_pad(const PadState* pad) { (void)pad; }
-    // How often the race steps (the one place the screen takes the rate from: 60 for every race a player drives; a
-    // disc's own demo on a PAL disc runs at 50).
+    // How often the race steps (the one place the screen takes the rate from): 60 for every race, demos included.
     virtual double tick_hz() const { return sim::kDefaultTickHz; }
     // The brake pedal the car was given on the last tick (lamp state).
     virtual float opponent_brake(int i) const = 0;
@@ -313,8 +319,8 @@ public:
     virtual LapInfo car_laps(int car) const { (void)car; return {}; }
     virtual int second_position() const = 0;
 
-    // The race order: every car (player = -1, second player = -2, opponents 0..n-1), ranked
-    // by ranks_ahead after every tick (ties keep the previous order).
+    // The race order: every car (player = -1, second player = -2, opponents 0..n-1), as the
+    // race ranks them; online, sorted again by ranks_ahead (ties keep the race's order).
     struct Standing {
         int car = -1;
         bool finished = false;

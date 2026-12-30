@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.ActivityManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -22,12 +23,14 @@ import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Display;
 import android.view.DisplayCutout;
+import android.view.MotionEvent;
 import android.view.RoundedCorner;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLSurface;
 
 import java.io.File;
 import java.util.List;
@@ -35,9 +38,69 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Hosts the native engine. SDL is statically linked into libmain.so. */
 public class GT3Activity extends SDLActivity {
+    public String achievementDirectory() {
+        return getNoBackupFilesDir().getAbsolutePath();
+    }
+
+    // Called by the RetroAchievements worker. Leave the response in UTF-8 for rcheevos.
+    public byte[] achievementRequest(String agent, String body, int[] status) throws java.io.IOException {
+        java.net.URL api = new java.net.URL("https://retroachievements.org/dorequest.php");
+        javax.net.ssl.HttpsURLConnection http = (javax.net.ssl.HttpsURLConnection) api.openConnection();
+        try {
+            http.setConnectTimeout(5000);
+            http.setReadTimeout(10000);
+            http.setInstanceFollowRedirects(false);
+            http.setUseCaches(false);
+            http.setRequestMethod("POST");
+            http.setRequestProperty("User-Agent", agent);
+            http.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+            http.setDoOutput(true);
+            try (java.io.OutputStream out = http.getOutputStream()) {
+                out.write(body.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            }
+            status[0] = http.getResponseCode();
+            try (java.io.InputStream in = status[0] < 400 ? http.getInputStream() : http.getErrorStream()) {
+                if (in == null) return new byte[0];
+                java.io.ByteArrayOutputStream data = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                for (int n; (n = in.read(buf)) != -1; ) {
+                    if (data.size() + n > 32 * 1024 * 1024) return null;
+                    data.write(buf, 0, n);
+                }
+                return data.toByteArray();
+            }
+        } finally {
+            http.disconnect();
+        }
+    }
+
     @Override
     protected String[] getLibraries() {
         return new String[] { "main" };
+    }
+
+    @Override
+    protected SDLSurface createSDLSurface(Context context) {
+        return new SDLSurface(context) {
+            @Override
+            public boolean onTouch(View view, MotionEvent event) {
+                // SDL 3.4 reports the last motion position on finger-up. Android can
+                // deliver the end of a swipe in UP alone, especially on a busy frame.
+                // Send that final sample for the lifted finger only, in SDL's units.
+                final int action = event.getActionMasked();
+                if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP)
+                        && mWidth > 1 && mHeight > 1) {
+                    final int i = event.getActionIndex();
+                    final int tool = event.getToolType(i);
+                    if (tool == MotionEvent.TOOL_TYPE_FINGER || tool == MotionEvent.TOOL_TYPE_UNKNOWN) {
+                        SDLActivity.onNativeTouch(event.getDeviceId(), event.getPointerId(i), MotionEvent.ACTION_MOVE,
+                                event.getX(i) / (mWidth - 1), event.getY(i) / (mHeight - 1),
+                                Math.min(1.0f, event.getPressure(i)));
+                    }
+                }
+                return super.onTouch(view, event);
+            }
+        };
     }
 
     // Join links (gt3r://join/<code>, src/net/join_link.h) from the browser or Discord: at launch
@@ -64,7 +127,7 @@ public class GT3Activity extends SDLActivity {
         super.onCreate(savedInstanceState);
     }
 
-    // The display's refresh rate ([video] limit_60fps; not in the headset build, which never asks): the mode asked
+    // The display's refresh rate ([video] frame_rate_target; not in the headset build, which never asks): the mode asked
     // for, and SDL told when the rate changes. SDL reads it only when the surface changes, which a switch of the rate
     // alone does not do.
     private DisplayManager.DisplayListener refreshListener;

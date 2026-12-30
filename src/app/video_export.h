@@ -10,8 +10,7 @@
 // 4K), Aspect (16:9 / 4:3), Shutter angle (0 to 360 degrees), Samples (8 to 64 renders a frame), Reflections (the car's
 // reflection map 4, 8 or 16 times a frame), Sound, Music, RECORD and Back, kept in [video_export]; under it, with the music
 // on, the game's song panel (L1 / R1, or a tap on its halves): the song the video starts with. Up / Down a row, Left / Right
-// its value (Cross: the next), Circle (Triangle, Select) back; a tap or a click on a row's left half steps its value down,
-// on its right half up.
+// its value (Cross: the next), Circle (Triangle, Select) back; tap a row to advance, or its minus and plus to step either way.
 //
 // The recording (VideoExport): a frame of the video is ticks_per_frame replay ticks (a 60th of a second each: one at 60 fps,
 // two at 30). Its renders each fall at their own time while the shutter is open (the angle's share of the frame, opening at
@@ -26,7 +25,7 @@
 // ends the frame it falls in (the renders past it at its last instant) and the export. The car's reflection map is built
 // `reflections` times a frame, each for a group of renders in a row.
 
-#include "app/ui.h"
+#include "app/landscape.h"
 #include "formats/mp4_writer.h"
 #include "formats/png_stream.h"
 #include "formats/wav_writer.h"
@@ -78,6 +77,7 @@ struct VideoExportSettings {
     int camera = 0;      // the replay camera: the game's choices (VideoExportHost::cameras), 0 the first
     bool use_mp4() const { return mp4 && Mp4Writer::available(); }
     int width() const; // the height at the aspect, even
+    bool operator==(const VideoExportSettings&) const = default;
 
     // [video_export] in `c`: each value missing or not offered `defaults`'s (a height and an angle offered before: the
     // nearest, saved_height and saved_shutter). `cameras`: the game's replay cameras (replay_camera, lower case).
@@ -120,13 +120,14 @@ public:
 
 private:
     void step(VideoExportHost& host, int row, int dir);
-    bool shown(const VideoExportHost& host, int row) const { return row != kCamera || !host.cameras().empty(); }
-    int first_row(const VideoExportHost& host) const { return shown(host, kCamera) ? kCamera : kOutput; }
+    int first_row(const VideoExportHost& host) const { return host.cameras().empty() ? kOutput : kCamera; }
     VideoExportSettings settings_;
     int row_ = kRecord;
     race::SongSkipHold song_hold_;
-    UiRect panel_{}, song_{};
-    float top_ = 0; // the first row's top (render)
+    UiRect song_{}, record_{}, back_{};
+    MenuScroll scroll_;
+    MenuFields fields_;
+    bool reveal_ = true;
 };
 
 // A recording's renders across the replay's ticks (VideoExport's; no output).
@@ -187,7 +188,6 @@ private:
     bool step_done_ = true;  // this tick's renders drawn (or none): the replay may step
     bool frame_end_ = false; // this tick ends a frame
     bool at_end_ = false, finished_ = false, failed_ = false;
-    bool fresh_ = true;      // a frame's picture read (or none yet): the mean emptied as the next frame's first render is added
     bool any_ = false;       // the mean holds a render
     bool env_ok_ = false;
     bool preview_drawn_ = false; // the preview shown this app frame
@@ -212,7 +212,6 @@ public:
     bool start(const Start& s);
     const std::string& error() const { return error_; }
     const VideoExportSettings& settings() const { return plan_.settings(); }
-    const VideoExportPlan& plan() const { return plan_; }
     bool failed() const { return plan_.failed(); }
     void fail() { plan_.fail(); } // (the picture could not be read back)
     bool finished() const { return plan_.finished(); }
@@ -229,16 +228,18 @@ public:
     int begin_frame();
     std::optional<Render> next() { return plan_.next(); }
     void rendered(const Render& r, bool env_ok = true) { plan_.rendered(r, env_ok); }
+    // Memory to read the frame's picture into: an earlier frame's where there is one (PNG frames).
+    std::vector<u32> frame_buffer() { return png_.frame_buffer(); }
     // The frame's picture (read back after a Render with ends_frame): written. False: it failed (the export ends).
     bool push_frame(std::vector<u32> rgba, int width, int height);
 
-    // Circle or Start, or a tap on the progress panel: stop it.
+    // Circle or Start, or a tap on Stop: stop it.
     bool stop_asked(const MenuInput& m, std::span<const PointerInput::Action> pointer) const;
     // Ends it: the MP4 closed (a playable video of the frames so far), or the PNG frames' README written. The message to show.
     std::string finish(bool stopped);
     // Ends it before any frame (the replay could not be played again): the output closed and removed. The message to show.
     std::string discard();
-    // The progress panel along the bottom (`touch`: it says a tap stops it).
+    // The progress panel along the bottom with a dedicated Stop button.
     void render_panel(Ui& ui, bool touch) const;
     // The preview's rectangle in `screen`: the video's shape, as large as fits above the progress panel, in the middle.
     SDL_FRect preview_rect(const SDL_FRect& screen) const;
@@ -255,7 +256,7 @@ private:
     u64 ticks_ = 0; // ticks stepped (their sound captured)
     int batch_ = 1;
     u64 start_ns_ = 0, last_frame_ns_ = 0, push_ns_ = 0;
-    mutable UiRect panel_{};
+    mutable UiRect stop_{};
 };
 
 } // namespace gt3r

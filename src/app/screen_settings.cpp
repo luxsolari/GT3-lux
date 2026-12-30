@@ -6,12 +6,14 @@
 // the key list.
 
 #include "app/app.h"
+#include "app/menu_table.h"
 #include "app/gles_probe.h"
 #include "app/save_dialogs.h"
 #include "app/screen_online.h"
 #include "app/screen_race.h"
 #include "app/screen_registry.h"
 #include "app/text_keyboard.h"
+#include "app/frame_rate_choices.h"
 #include "app/thermal_pacing.h"
 #include "app/presence.h"
 #include "app/updates.h"
@@ -70,10 +72,12 @@ struct Row {
     bool on = false;       // Toggle
     float frac = 0;        // Slider position 0..1
     bool enabled = true;   // false: shown greyed, changes ignored
-    bool dim = false;      // greyed but still adjustable (touch settings on desktop)
     bool restart = false;  // takes effect after a restart (and differs from the running state)
     bool columns = false;  // Heading over binding rows: their column titles
     bool field = false;    // Action: a text field (its value drawn in a box; Cross / a tap types into it)
+    std::vector<std::string> options;
+    int current = 0;
+    std::function<void(int)> choose;
     std::function<void(int)> change;     // Left/Right
     std::function<void(float)> set_frac; // slider pointer position 0..1
     std::function<void()> activate;      // Cross / tap
@@ -98,16 +102,12 @@ float snap(float v, float lo, float hi, float step) {
     return std::clamp(lo + std::round((v - lo) / step) * step, lo, hi);
 }
 
-bool disc_available(const std::string& path) {
-    return path.find("://") != std::string::npos || host_path_exists(path);
-}
-
 class SettingsScreen : public Screen {
 public:
     SettingsScreen(int tab, bool to_game, int focus = 0)
         : tab_(std::clamp(tab, 0, kTabCount - 1)), to_game_(to_game), focus_(focus) {
-        // Screenshots / testing: GT3R_SETTINGS_TAB=<0..7> opens that page; GT3R_CAMERA_EDITOR=new (or a
-        // camera's id) opens the camera editor on the Cameras page.
+        // Screenshots / testing: GT3R_SETTINGS_TAB=<0..7> (8: VR, with VR built in) opens that page;
+        // GT3R_CAMERA_EDITOR=new (or a camera's id) opens the camera editor on the Cameras page.
         if (const char* t = SDL_getenv("GT3R_SETTINGS_TAB"); t && *t) tab_ = std::clamp(std::atoi(t), 0, kTabCount - 1);
         if (const char* c = SDL_getenv("GT3R_CAMERA_EDITOR"); c && *c) tab_ = kCameras, script_editor_ = c;
     }
@@ -119,10 +119,15 @@ public:
                                                     (!naming_.text.empty() && naming_.clear.contains(x, y));
         if (confirm_.active) return confirm_.cancel_rect.contains(x, y) || confirm_.replace_rect.contains(x, y);
         if (capture_.state != Capture::State::Idle) return false; // A is what the binding takes
-        if (lay_.back.contains(x, y) || tab_at(x, y) >= 0) return true;
-        if (!lay_.list.contains(x, y)) return false;
-        const int i = row_at(y);
-        return i >= 0 && rows_[size_t(i)].selectable() && rows_[size_t(i)].enabled;
+        if (choices_.active()) return true;
+        return back_.contains(x, y) || (!sub_page() && sections_.contains(x, y)) || table_.clickable(x, y);
+    }
+
+    void cancel_contact() override {
+        pointer_.clear();
+        naming_.pointer.clear();
+        gesture_.cancel();
+        table_.cancel();
     }
 
     void on_event(App& app, const SDL_Event& e) override {
@@ -137,16 +142,8 @@ public:
             name_event(app, e);
             return;
         }
-        build(app);
-        float hx = 0, hy = 0;
-        const bool hover = xr_hover(e, hx, hy); // the VR pointer focuses what it is over (ui.h)
-        if (confirm_.active) { // a tap answers the replace-Custom question
-            if (hover && confirm_.cancel_rect.contains(hx, hy)) confirm_.replace = false;
-            if (hover && confirm_.replace_rect.contains(hx, hy)) confirm_.replace = true;
-            if (gesture_.feed(e) == Gesture::Result::Tap) {
-                if (confirm_.cancel_rect.contains(gesture_.x(), gesture_.y())) answer_confirm(false);
-                else if (confirm_.replace_rect.contains(gesture_.x(), gesture_.y())) answer_confirm(true);
-            }
+        if (confirm_.active || choices_.active()) {
+            pointer_.event(e, true);
             return;
         }
         if (capture_.state != Capture::State::Idle) { // the input goes to the binding
@@ -158,113 +155,21 @@ public:
             return;
         }
         // Delete clears a binding column (the keyboard's Select, Tab, switches sections).
-        if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_DELETE && !e.key.repeat && !focus_tabs_ &&
+        if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_DELETE && !e.key.repeat && !sections_.focused &&
             sel_ >= 0 && sel_ < int(rows_.size()) && rows_[sel_].enabled && rows_[sel_].clear) {
             rows_[sel_].clear();
             return;
         }
-        if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_TAB && !e.key.repeat && !sub_page()) {
-            switch_tab(app, (e.key.mod & SDL_KMOD_SHIFT) ? -1 : 1);
-            return;
+        if (!sub_page()) {
+            const bool was_focused = sections_.focused;
+            if (int d = sections_.key_event(e, app.menu())) return switch_tab(app, d);
+            if (was_focused && !sections_.focused) follow_sel_ = true;
         }
-        if (e.type == SDL_EVENT_MOUSE_WHEEL) {
-            float dy = e.wheel.y * (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0f : 1.0f);
-            scroll_ -= dy * lay_.row_h;
-            follow_sel_ = false;
-            return;
-        }
-        if (hover && lay_.list.contains(hx, hy))
-            if (int i = row_at(hy); i >= 0 && rows_[i].selectable()) sel_ = i, focus_tabs_ = false;
-        switch (gesture_.feed(e)) {
-        case Gesture::Result::Down: {
-            const float x = gesture_.x(), y = gesture_.y();
-            press_ = Press{};
-            if (lay_.back.contains(x, y)) press_.back = true;
-            else if (int t = tab_at(x, y); t >= 0) press_.tab = t;
-            else if (lay_.list.contains(x, y)) {
-                press_.in_list = true;
-                press_.scroll = scroll_;
-                int i = row_at(y);
-                if (i >= 0 && rows_[i].selectable()) {
-                    press_.row = i;
-                    Row& r = rows_[i];
-                    // Sliders follow the finger straight away.
-                    if (r.kind == Row::Kind::Slider && r.enabled && r.set_frac && x >= lay_.val_x - 12) {
-                        sel_ = i;
-                        focus_tabs_ = false;
-                        dragging_ = i;
-                        r.set_frac((x - lay_.val_x) / lay_.slider_w);
-                    }
-                }
-            }
-            break;
-        }
-        case Gesture::Result::DragStart:
-        case Gesture::Result::Drag:
-            if (dragging_ >= 0 && dragging_ < int(rows_.size()) && rows_[dragging_].set_frac && rows_[dragging_].enabled)
-                rows_[dragging_].set_frac((gesture_.x() - lay_.val_x) / lay_.slider_w);
-            else if (press_.in_list) {
-                scroll_ = press_.scroll - (gesture_.y() - gesture_.start_y());
-                follow_sel_ = false;
-                press_.row = -1;
-            } else {
-                press_ = Press{};
-            }
-            break;
-        case Gesture::Result::Tap: {
-            Press p = press_;
-            press_ = Press{};
-            bool was_slider = dragging_ >= 0;
-            dragging_ = -1;
-            if (p.back && lay_.back.contains(gesture_.x(), gesture_.y())) {
-                if (close_sub_page()) return;
-                leave(app);
-                app.pop();
-                return;
-            }
-            if (p.tab >= 0) {
-                if (p.tab != tab_) switch_tab(app, p.tab - tab_);
-                focus_tabs_ = false;
-                return;
-            }
-            if (p.row < 0 || p.row >= int(rows_.size()) || was_slider) return;
-            sel_ = p.row;
-            focus_tabs_ = false;
-            Row& r = rows_[p.row];
-            if (!r.enabled) return;
-            const float x = gesture_.start_x();
-            const bool on_value = x >= lay_.val_x - 12;
-            switch (r.kind) {
-            case Row::Kind::Slider:
-                if (on_value && r.set_frac) r.set_frac((x - lay_.val_x) / lay_.slider_w);
-                break;
-            case Row::Kind::Choice:
-                if (on_value && r.change) r.change(x < lay_.val_x + lay_.val_w / 2 ? -1 : 1);
-                else if (r.activate) r.activate();
-                break;
-            case Row::Kind::Toggle:
-                if (on_value && r.change) r.change(1); // the switch
-                break;
-            case Row::Kind::Action:
-                if (r.activate) r.activate();
-                break;
-            case Row::Kind::Binding:
-                if (on_value) column_ = x < key_column_x() ? 0 : 1;
-                if (r.activate) r.activate();
-                break;
-            default: break;
-            }
-            break;
-        }
-        case Gesture::Result::Up:
-            press_ = Press{};
-            dragging_ = -1;
-            break;
-        case Gesture::Result::None: break;
-        }
+        pointer_.event(e, true);
     }
 
     void update(App& app, double dt) override {
+        const auto actions = pointer_.take();
         poll_folder_pick(app);
         // (a benchmark that ends with a result while this page is open: its results)
         const bool bench_running = app.device_test_status().running;
@@ -310,27 +215,80 @@ public:
         }
         const MenuInput& m = app.menu();
         if (confirm_.active) {
-            update_confirm(m);
+            for (const auto& a : actions) {
+                if (a.kind == MenuAction::Kind::Back) return answer_confirm(false);
+                if (a.kind != MenuAction::Kind::Click && a.kind != MenuAction::Kind::Hover) continue;
+                if (confirm_.cancel_rect.contains(a.x, a.y)) confirm_.replace = false;
+                else if (confirm_.replace_rect.contains(a.x, a.y)) confirm_.replace = true;
+                else continue;
+                if (a.kind == MenuAction::Kind::Click) return answer_confirm(confirm_.replace);
+            }
+            return update_confirm(m);
+        }
+        if (choices_.active()) {
+            const int which = choices_.update(m, actions, dt);
+            if (which < 0 || sel_ < 0 || sel_ >= int(rows_.size())) return;
+            Row& r = rows_[size_t(sel_)];
+            if (r.label != choice_label_) return;
+            if (r.remove) r.remove();
+            else if (r.enabled && r.append && r.clear) {
+                if (!which) r.append();
+                else column_ = which - 1, r.clear();
+            } else if (r.enabled && r.choose && which != r.current && which < int(r.options.size())) r.choose(which);
             return;
         }
-        if (m.pressed(PadButton::Triangle)) {
+        bool back = m.pressed(PadButton::Triangle);
+        for (const auto& a : actions)
+            if (a.kind == MenuAction::Kind::Back || (a.kind == MenuAction::Kind::Click && back_.contains(a.x, a.y))) back = true;
+        if (back) {
             if (close_sub_page()) return;
             leave(app);
             app.pop();
             return;
         }
-        if (!sub_page()) { // (a sub-page: its own page, no tabs)
-            if (m.pressed(PadButton::L1)) switch_tab(app, -1);
-            if (m.pressed(PadButton::R1)) switch_tab(app, 1);
-        }
-
-        if (focus_tabs_) {
-            if (int h = m.horizontal()) switch_tab(app, h);
-            if (m.vertical() > 0 || m.pressed(PadButton::Cross)) {
-                focus_tabs_ = false;
-                sel_ = first_selectable();
-                follow_sel_ = true;
+        if (!sub_page()) {
+            if (m.pressed(PadButton::L1)) return switch_tab(app, -1);
+            if (m.pressed(PadButton::R1)) return switch_tab(app, 1);
+            const int section = sections_.input(actions, dt);
+            if (section >= 0 && section < kTabCount) {
+                sections_.focused = false;
+                if (section != tab_) switch_tab(app, section - tab_);
+                return;
             }
+        }
+        table_.tick(dt);
+        for (const auto& a : actions) {
+            using K = MenuFields::Kind;
+            const auto hit = table_.input(a);
+            if (hit.row < 0 || hit.row >= int(rows_.size())) continue;
+            Row& r = rows_[size_t(hit.row)];
+            if (!r.selectable()) continue;
+            sel_ = hit.row;
+            sections_.focused = follow_sel_ = false;
+            if (hit.kind == K::Hover) continue;
+            if (hit.kind == K::Options) {
+                choice_label_ = r.label;
+                if (r.remove) choices_.open(r.label, {"Remove from library"});
+                else if (r.enabled && r.append) choices_.open(r.label, {"Add input", "Clear controller bindings", "Clear keyboard bindings"});
+                return;
+            }
+            if (!r.enabled) continue;
+            if (hit.kind == K::Slide && r.set_frac) {
+                r.set_frac(hit.fraction);
+                continue;
+            }
+            if ((hit.kind == K::Less || hit.kind == K::More) && r.change) r.change(hit.kind == K::Less ? -1 : 1);
+            else if (hit.kind == K::Activate) {
+                if (r.kind == Row::Kind::Binding) column_ = a.x < key_column_x() ? 0 : 1;
+                if (r.activate) r.activate();
+                else if (r.choose) open_options(r);
+                else if (r.kind == Row::Kind::Toggle && r.change) r.change(1);
+            }
+            return;
+        }
+        if (sections_.focused) {
+            if (int d = m.vertical() ? m.vertical() : m.horizontal()) switch_tab(app, d);
+            if (m.pressed(PadButton::Cross)) sections_.focused = false, follow_sel_ = true;
             return;
         }
         if (int v = m.vertical()) {
@@ -339,181 +297,54 @@ public:
         }
         if (sel_ < 0 || sel_ >= int(rows_.size())) return;
         Row& r = rows_[sel_];
+        if (m.pressed(PadButton::Square) && r.remove) return r.remove();
         if (!r.enabled) return;
         if (int h = m.horizontal(); h && r.change) r.change(h);
-        if (m.pressed(PadButton::Cross) && r.activate) r.activate();
-        if (m.pressed(PadButton::Square) && r.remove) r.remove();
+        if (m.pressed(PadButton::Cross)) {
+            if (r.activate) return r.activate();
+            if (r.choose) return open_options(r);
+        }
         if (m.pressed(PadButton::Square) && r.append) r.append();
         if (m.pressed(PadButton::Select) && r.clear) r.clear();
     }
 
     void render(App& app, Ui& ui) override {
-        compute_layout(ui);
-        const UiRect& S = ui.safe();
-        const bool touch = ui.touch();
-
-        // Top bar: back button, title, keyboard hint.
-        ui.fill(0, 0, ui.width(), lay_.bar_bottom, colors::kPanel);
-        ui.button(lay_.back, back_label(), false, press_.back && gesture_.active());
-        const float title_y = std::floor(lay_.back.y + (lay_.back.h - Ui::kChar) / 2);
-        const float title_x = lay_.back.right() + 12;
-        ui.text(title_x, title_y, "SETTINGS", colors::kAccent);
-        if (sub_page()) // a sub-page: its name after the title, and no tabs
-            ui.text(title_x + ui.text_width("SETTINGS"), title_y,
-                    Ui::clip("  >  " + page_title_, S.right() - 8 - title_x - ui.text_width("SETTINGS")), colors::kText);
-        if (!touch && !sub_page())
-            ui.text_right(S.right() - 8, std::floor(lay_.back.y + (lay_.back.h - Ui::kChar) / 2), Ui::prompts_keyboard() ? "{L1|Tab}: section" : "{L1}/{R1}: section",
-                          colors::kDim);
-
-        // Tab bar (not on a sub-page).
-        if (!sub_page()) {
-            for (int t = 0; t < kTabCount; ++t)
-                ui.tab(lay_.tabs[t].x, lay_.tabs[t].y, lay_.tabs[t].h, tab_name(t), t == tab_, focus_tabs_ && t == tab_);
-            ui.fill(0, lay_.tab_bottom, ui.width(), 1, colors::kOutline);
-        }
-
-        // Rows (scrollable).
-        const int n = int(rows_.size());
-        const UiRect& L = lay_.list;
-        const float content = n ? row_top(n) : 0;
-        if (follow_sel_ && sel_ >= 0 && sel_ < n && !focus_tabs_) {
-            float top = row_top(sel_), bot = top + row_h(sel_);
-            // Keep a heading visible with its first row.
-            if (sel_ > 0 && rows_[sel_ - 1].kind == Row::Kind::Heading) top = row_top(sel_ - 1);
-            if (bench_columns_ >= 0 && sel_ > bench_columns_ && sel_ < bench_end_) top -= row_h(bench_columns_);
-            if (top < scroll_) scroll_ = top;
-            if (bot > scroll_ + L.h) scroll_ = bot - L.h;
-        }
-        scroll_ = std::clamp(scroll_, 0.0f, std::max(0.0f, content - L.h));
-        if (focus_tabs_) scroll_ = 0;
-        SDL_Rect clip{int(L.x), int(L.y), int(std::ceil(L.w)), int(L.h)};
-        SDL_SetRenderClipRect(ui.renderer(), &clip);
-        for (int i = 0; i < n; ++i) {
-            float y = L.y + row_top(i) - scroll_;
-            if (y + row_h(i) < L.y || y > L.bottom()) continue;
-            draw_row(app, ui, rows_[i], y, row_h(i), i == sel_ && !focus_tabs_, i == press_.row && gesture_.active());
-        }
-        // Keep the two results identifiable while scrolling through the comparison.
-        if (bench_columns_ >= 0 && scroll_ > row_top(bench_columns_) && scroll_ < row_top(bench_end_)) {
-            const float h = row_h(bench_columns_);
-            const float y = L.y + std::min(0.0f, row_top(bench_end_) - scroll_ - h);
-            ui.fill(L.x, y, L.w, h, colors::kPanel);
-            draw_row(app, ui, rows_[bench_columns_], y, h, false, false);
-        }
-        SDL_SetRenderClipRect(ui.renderer(), nullptr);
-        ui.scrollbar({L.x, L.y, S.right() - L.x - 1, L.h}, content, scroll_);
-
-        // Description of the highlighted option.
-        const float dy = lay_.desc_y;
-        ui.fill(0, dy, ui.width(), ui.height() - dy, Color{22, 24, 31});
-        ui.fill(0, dy, ui.width(), 1, colors::kOutline);
-        std::string desc = note_left_ > 0 ? note_
-                         : focus_tabs_         ? "{Left/Right}: switch section    {Down}: options"
-                         : sel_ >= 0 && sel_ < n ? rows_[sel_].desc
-                                                 : "";
-        std::vector<std::string> lines = Ui::wrap(desc, S.w - 16);
-        if (lines.size() > 2) {
-            for (size_t k = 2; k < lines.size(); ++k) lines[1] += " " + lines[k];
-            lines.resize(2);
-            lines[1] = Ui::clip(lines[1], S.w - 16);
-        }
-        for (size_t i = 0; i < lines.size(); ++i) ui.text(S.x + 8, dy + 4 + float(i) * 11, lines[i], colors::kText);
-        if (!touch) ui.footer(footer_hint());
+        build(app);
+        const bool sub = sub_page();
+        const std::string hint = sub || ui.touch() ? "" : Ui::prompts_keyboard() ? "{L1|Tab} Next section" : "{L1} {R1} Section";
+        menu_header(ui, sub ? page_title_ : "Settings", hint, &back_, back_label());
+        auto body = menu_body(ui);
+        if (!sub) body = sections_.draw(ui, body, kTabNames, tab_);
+        const int count = int(rows_.size());
+        const Row* row = sel_ >= 0 && sel_ < count && !sections_.focused ? &rows_[size_t(sel_)] : nullptr;
+        std::string desc = note_left_ > 0 ? note_ : row ? row->desc : "";
+        if (note_left_ <= 0 && !follow_sel_ && !table_.showing(sel_)) desc.clear();
+        if (!desc.empty()) body = menu_message(ui, body, desc, false, 2);
+        area_ = body;
+        pitch_ = ui.row_height();
+        table_.draw(ui, body, count, sections_.focused ? -1 : sel_, std::exchange(follow_sel_, false), [&](int i) {
+            const auto kind = rows_[size_t(i)].kind;
+            return kind == Row::Kind::Preview ? 124.0f : kind == Row::Kind::Heading || kind == Row::Kind::Info ? 27.0f : pitch_;
+        }, [&](int i, UiRect r, bool selected, bool down) {
+            draw_row(app, ui, i, r, selected, down);
+        }, true, {bench_columns_, bench_end_});
+        ui.footer(footer_hint());
         if (capture_.state != Capture::State::Idle) draw_capture(app.input(), ui);
         if (confirm_.active) draw_confirm(ui);
         if (naming_.active) draw_naming(ui);
+        choices_.draw(ui);
     }
 
-    TouchLayout touch_layout() const override { return TouchLayout::None; } // tap and drag work directly
-    bool adaptive_ui() const override { return true; }
-    // Capturing a binding: no menu input at all (the press is the binding's).
+    bool landscape_ui() const override { return true; }
     bool wants_menu_input() const override { return capture_.state == Capture::State::Idle; }
     bool menu_input_any_device() const override { return true; } // any controller choice can be undone
 
 private:
-    // Layout, recomputed each frame from the Ui's size (pointer handling uses
-    // the last frame's).
-    struct Layout {
-        UiRect back, list;
-        UiRect tabs[kTabCount];
-        float bar_bottom = 20, tab_bottom = 40, desc_y = 318;
-        float row_h = 18, heading_h = 18, preview_h = 110;
-        float label_x = 24, val_x = 330, val_w = 288, slider_w = 200;
-        bool short_names = false;
-    };
-    struct Press {
-        bool back = false, in_list = false;
-        int tab = -1, row = -1;
-        float scroll = 0;
-    };
-
-    const char* tab_name(int t) const { return lay_.short_names && t == kFfb ? "Rumble" : kTabNames[t]; }
-
-    void compute_layout(const Ui& ui) {
-        const UiRect& S = ui.safe();
-        const bool touch = ui.touch();
-        Layout& l = lay_;
-        const float bar_h = touch ? 30.0f : 20.0f;
-        l.bar_bottom = S.y + bar_h;
-        l.back = {S.x + 6, S.y + (touch ? 3 : 2), std::max(touch ? 72.0f : 64.0f, ui.tab_width(back_label())),
-                  bar_h - (touch ? 6 : 4)};
-        const float th = touch ? 28.0f : 16.0f, ty = l.bar_bottom + 4;
-        float total = 0;
-        l.short_names = false;
-        for (int pass = 0; pass < 2; ++pass) {
-            total = 0;
-            for (int t = 0; t < kTabCount; ++t) total += ui.tab_width(tab_name(t)) + 4;
-            if (total <= S.w - 8) break;
-            l.short_names = true;
-        }
-        float tx = S.x + 6;
-        for (int t = 0; t < kTabCount; ++t) {
-            float w = ui.tab_width(tab_name(t));
-            l.tabs[t] = {tx, ty, w, th};
-            tx += w + 4;
-        }
-        l.tab_bottom = sub_page() ? l.bar_bottom : ty + th + 2;
-        const float desc_h = 26, footer_h = touch ? 0.0f : 16.0f;
-        l.desc_y = S.bottom() - footer_h - desc_h; // (clear of a phone's rounded corners)
-        l.list = {S.x, l.tab_bottom + 3, S.w, l.desc_y - l.tab_bottom - 4};
-        l.row_h = touch ? 32.0f : 18.0f;
-        l.heading_h = touch ? 26.0f : 18.0f;
-        l.preview_h = touch ? 104.0f : 96.0f;
-        l.label_x = S.x + (touch ? 18 : 16);
-        l.val_x = std::floor(S.x + S.w * (touch ? 0.5f : 0.5f));
-        l.val_w = S.right() - 16 - l.val_x;
-        l.slider_w = std::max(60.0f, l.val_w - (touch ? 64 : 88));
-        if (touch) l.val_x += 8, l.slider_w -= 8, l.val_w -= 8; // room for the slider knob
-    }
-
-    float row_h(int i) const {
-        switch (rows_[i].kind) {
-        case Row::Kind::Heading: return lay_.heading_h;
-        case Row::Kind::Preview: return lay_.preview_h;
-        default: return lay_.row_h;
-        }
-    }
-    float row_top(int i) const { // offset of row i from the top of the list
-        float y = 0;
-        for (int k = 0; k < i && k < int(rows_.size()); ++k) y += row_h(k);
-        return y;
-    }
-    int row_at(float y) const {
-        float off = y - lay_.list.y + scroll_, top = 0;
-        for (int i = 0; i < int(rows_.size()); ++i) {
-            if (off >= top && off < top + row_h(i)) return i;
-            top += row_h(i);
-        }
-        return -1;
-    }
-    int tab_at(float x, float y) const {
-        if (sub_page()) return -1;
-        for (int t = 0; t < kTabCount; ++t) {
-            UiRect r = lay_.tabs[t];
-            r.y -= 2, r.h += 4; // a little slack for fingers
-            if (r.contains(x, y)) return t;
-        }
-        return -1;
+    FrameRateMenu frame_rates_;
+    void open_options(const Row& row) {
+        choice_label_ = row.label;
+        choices_.open(row.label, row.options, row.current);
+        table_.cancel();
     }
 
     // --- row builders ------------------------------------------------------
@@ -529,8 +360,8 @@ private:
 
     Row& heading(std::string label) { return add(Row::Kind::Heading, std::move(label), ""); }
 
-    Row& info(std::string label, std::string value, std::string desc = "") {
-        Row& r = add(Row::Kind::Info, std::move(label), std::move(desc));
+    Row& info(std::string label, std::string value) {
+        Row& r = add(Row::Kind::Info, std::move(label), "");
         r.value = std::move(value);
         return r;
     }
@@ -550,7 +381,11 @@ private:
         Row& r = add(Row::Kind::Choice, std::move(label), std::move(desc));
         int n = int(names.size());
         r.value = idx >= 0 && idx < n ? names[idx] : "?";
+        r.options = std::move(names);
+        r.choose = set;
+        r.current = idx;
         r.change = [set, idx, n](int d) {
+            if (!n) return;
             int to = std::clamp(idx + d, 0, n - 1);
             if (to != idx) set(to);
         };
@@ -632,7 +467,7 @@ private:
         App* a = &app;
         IniDocument& cfg = app.config();
         if (!platform::is_mobile())
-            toggle("Fullscreen", "Fill the whole screen; off: a resizable window. F11 also toggles.", app.fullscreen(),
+            toggle("Fullscreen", "F11 toggles fullscreen.", app.fullscreen(),
                    [a](bool v) { a->set_fullscreen(v); });
         else
             info("Fullscreen", "Always on this device");
@@ -672,20 +507,22 @@ private:
 
         bool vsync = cfg.get("video", "vsync").value_or("1") != "0";
         if (vr) // (App::apply_frame_limit)
-            info("VSync", "Set by the headset", "The headset draws a frame for each of its refreshes.");
+            info("VSync", "Set by the headset");
         else
             toggle("VSync", "Wait for the display refresh: no tearing. Off: lower input latency.", vsync,
                    [a](bool v) { a->set_vsync(v); });
         if (vr)
-            info("Limit to 60 fps", "Not in VR", "The headset draws a frame for each of its refreshes.");
-        else
-            toggle("Limit to 60 fps",
-                   platform::is_mobile() ? "The game runs at 60 Hz. Off: up to the display's fastest rate, for devices that can keep it up."
-                                         : "On 120 Hz and faster displays, draw about 60 frames a second (the game runs at 60 Hz). "
-                                           "Steadier when the computer is busy.",
-                   app.limit_60fps(), [a](bool v) { a->set_limit_60fps(v); });
+            info("Frame rate target", "Set by the headset");
+        else {
+            auto rates = frame_rates_.choices(app.window(), app.frame_rate_target());
+            choice("Frame rate target",
+                   "30 fps can save battery. 60 fps is recommended for driving. Unlimited follows VSync when enabled. "
+                   "The simulation always runs at 60 Hz.",
+                   std::move(rates.labels), int(rates.selected),
+                   [a, targets = std::move(rates.targets)](int i) { a->set_frame_rate_target(targets.at(size_t(i))); });
+        }
 #if defined(SDL_PLATFORM_ANDROID) && !GT3R_XR
-        choice("Thermal control", "Lower the frame rate if the device gets hot or a race can't keep up. "
+        choice("Thermal control", "Limit Unlimited to the display's fastest mode. Lower the frame rate as the device warms up. "
                "Try faster rates again as it cools.", {"Automatic", "Off"}, thermal_control_setting(cfg) ? 0 : 1,
                [a](int i) { a->set_thermal_control(i == 0); });
 #endif
@@ -791,22 +628,25 @@ private:
         });
         scale.enabled = app.gpu() != nullptr;
         if (!scale.enabled) scale.desc = msaa.desc;
+        // A row the 3D renderer draws: unavailable for the same reason without it.
+        auto needs_gpu = [&scale, &msaa](Row& r) {
+            r.enabled = scale.enabled;
+            if (!r.enabled) r.desc = msaa.desc;
+        };
 
         std::string dyn_desc = "Adjusts 3D resolution to keep the frame rate steady. Auto starts at the recommended size "
                                "and can rise to the full screen resolution. A fixed size sets the upper limit.";
         if (const render::DynamicScale* d = app.dynamic_scale()) dyn_desc += " Now " + percent(d->scale()) + ".";
         Row& dyn = toggle("Dynamic resolution", dyn_desc, app.dynamic_resolution(),
                           [a](bool v) { a->set_dynamic_resolution(v); });
-        dyn.enabled = scale.enabled;
-        if (!dyn.enabled) dyn.desc = msaa.desc;
+        needs_gpu(dyn);
 
         Row& detail = automatic_choice(app, "car_detail", "Car detail in races",
                                        "Original: distant cars switch to GT3's simpler models. High: more cars keep their sharpest "
                                        "model and textures while your device holds 60 fps. Full: every car, however far away.",
                                        {"original", "high", "full"}, {"Original", "High", "Full"}, int(app.car_detail()),
                                        int(render::default_car_detail(platform::is_mobile())));
-        detail.enabled = scale.enabled;
-        if (!detail.enabled) detail.desc = msaa.desc;
+        needs_gpu(detail);
 
         Row& glod = toggle("Generate LODs for mod cars",
                            "Generates simplified mid- and far-distance models on load for high-poly mod cars that do not "
@@ -816,8 +656,7 @@ private:
                                a->config().set("video", "generate_mod_lods", v ? "on" : "off");
                                a->save_config();
                            });
-        glod.enabled = scale.enabled;
-        if (!glod.enabled) glod.desc = msaa.desc;
+        needs_gpu(glod);
 
         Row& rims = toggle("Showroom wheels in races",
                            "Cars up close get the detailed rims and tires of the car menus. Off: GT3's race "
@@ -826,15 +665,13 @@ private:
                                a->config().set("video", "showroom_wheels", v ? "on" : "off");
                                a->save_config();
                            });
-        rims.enabled = scale.enabled;
-        if (!rims.enabled) rims.desc = msaa.desc;
+        needs_gpu(rims);
 
         Row& reflections = automatic_choice(app, "car_reflections", "Car reflections",
                                             "Reflect passing scenery on cars in races. Off uses sky and ground colors for better "
                                             "performance. Automatic follows the benchmark.",
                                             {"on", "off"}, {"On", "Off"}, app.car_reflections_on() ? 0 : 1, 0);
-        reflections.enabled = scale.enabled;
-        if (!reflections.enabled) reflections.desc = msaa.desc;
+        needs_gpu(reflections);
 
         // [video] car_reflection_method = auto | pixel | triangle (App::car_reflections; render/car_reflections.h)
         {
@@ -852,8 +689,7 @@ private:
                                                    render::car_reflections_word(render::CarReflections(i)));
                                    a->save_config();
                                });
-            refl.enabled = scale.enabled;
-            if (!refl.enabled) refl.desc = msaa.desc;
+            needs_gpu(refl);
         }
 
         // [video] scenery_sort = auto | on | off (App::scenery_sort; GpuContext::scenery_sort)
@@ -866,8 +702,7 @@ private:
                                 {platform::is_mobile() ? "Automatic (grouped)" : "Automatic (game's order)", "Grouped", "Game's order"},
                                 int(app.scenery_sort()),
                                 [a](int i) { a->set_scenery_sort(render::ScenerySort(i)); });
-            order.enabled = scale.enabled;
-            if (!order.enabled) order.desc = msaa.desc;
+            needs_gpu(order);
         }
 
         Row& sharp = toggle("Sharp cars and prizes in menus",
@@ -880,8 +715,7 @@ private:
                                 a->config().set("video", "sharp_menu_models", v ? "on" : "off");
                                 a->save_config();
                             });
-        sharp.enabled = scale.enabled;
-        if (!sharp.enabled) sharp.desc = msaa.desc;
+        needs_gpu(sharp);
 
         // [video] heat_haze = on | off (default off; RaceScreen::add_screen_passes)
         Row& haze = toggle("Heat haze in replays",
@@ -890,8 +724,7 @@ private:
                                a->config().set("video", "heat_haze", v ? "on" : "off");
                                a->save_config();
                            });
-        haze.enabled = scale.enabled;
-        if (!haze.enabled) haze.desc = msaa.desc;
+        needs_gpu(haze);
 
         // [video] replay_vignette = on | off (default on; RaceScreen::add_screen_passes)
         Row& vig = toggle("Vignette in replays", "GT3's darker picture corners in replays and demos, on some courses.",
@@ -899,8 +732,7 @@ private:
                               a->config().set("video", "replay_vignette", v ? "on" : "off");
                               a->save_config();
                           });
-        vig.enabled = scale.enabled;
-        if (!vig.enabled) vig.desc = msaa.desc;
+        needs_gpu(vig);
 
         // [video] replay_trail = on | off (default on; RaceScreen's DrawOptions::trail)
         Row& trail = toggle("Motion trail in replays",
@@ -909,8 +741,7 @@ private:
                                 a->config().set("video", "replay_trail", v ? "on" : "off");
                                 a->save_config();
                             });
-        trail.enabled = scale.enabled;
-        if (!trail.enabled) trail.desc = msaa.desc;
+        needs_gpu(trail);
 
         // [video] depth_of_field = off | standard | high (App::depth_of_field)
         static const char* const kDof[] = {"off", "standard", "high"};
@@ -922,8 +753,7 @@ private:
                                 a->config().set("video", "depth_of_field", kDof[i]);
                                 a->save_config();
                             });
-        focus.enabled = scale.enabled;
-        if (!focus.enabled) focus.desc = msaa.desc;
+        needs_gpu(focus);
 
         // [video] weather_effects = auto | full | reduced | off (race/weather.h): mod courses' weather, from the next race
         {
@@ -938,16 +768,14 @@ private:
                                       a->config().set("video", "weather_effects", kWeather[i]);
                                       a->save_config();
                                   });
-            weather.enabled = scale.enabled;
-            if (!weather.enabled) weather.desc = msaa.desc;
+            needs_gpu(weather);
         }
 
         // [video] lighting_shading = original | hdr | full, tire_spray = original | volumetric (race/cinema_scene.h):
         // the optional passes, which need Vulkan or Metal. Their pipelines are built in the background as one is
         // switched on (App::prepare_rendering_passes); a race started before they are ready shows GT3's picture until then.
-        const bool passes_run = app.gpu() && app.gpu()->cinema_supported();
         const race::RenderingPasses passes = app.rendering_passes(); // (with the benchmark's Automatic choice)
-        const bool passes_on = scale.enabled && passes_run;
+        const bool passes_on = scale.enabled && app.gpu()->cinema_supported();
         const std::string passes_off = !scale.enabled ? msaa.desc : "Needs Vulkan or Metal (not OpenGL ES).";
         Row& lighting = automatic_choice(app, "lighting_shading", "Lighting & shading",
                                          "Original: GT3's own lighting. HDR & bloom: a wider range of brightness, with bright "
@@ -1064,39 +892,31 @@ private:
                    });
         }
         if (!x) {
-            info("Headset", "Not in use",
-                 "No VR headset found when the game started; it runs in a window. Start your headset's software "
-                 "first, then the game.");
+            info("Headset", "Not in use");
             return;
         }
         if (!x->runtime_name().empty()) info("Running in", x->runtime_name());
         const xr::Settings s = x->settings();
         auto apply = [a](const xr::Settings& n) { a->set_xr_settings(n); };
+        // A row's callback: `s` with `field` set to the row's value, applied.
+        auto setter = [apply, s]<class T>(T xr::Settings::*field) {
+            return [apply, s, field](T v) {
+                xr::Settings n = s;
+                n.*field = v;
+                apply(n);
+            };
+        };
         toggle("Races in 3D", "Drive in stereo from the car's seat or behind it. Off: races on the screen, like menus.",
-               s.stereo, [apply, s](bool v) {
-                   xr::Settings n = s;
-                   n.stereo = v;
-                   apply(n);
-               });
+               s.stereo, setter(&xr::Settings::stereo));
         toggle("Level horizon", "In-car view: follow the car's heading only, not its pitch and roll (gentler).",
-               s.level_horizon, [apply, s](bool v) {
-                   xr::Settings n = s;
-                   n.level_horizon = v;
-                   apply(n);
-               });
+               s.level_horizon, setter(&xr::Settings::level_horizon));
         slider("Body roll", "In-car views: how much of the car's body roll you roll with. 0%: level side to side, "
                "still pitching with the car.",
-               s.body_roll, 0, 1, 0.1f, std::to_string(int(std::lround(s.body_roll * 100))) + "%", [apply, s](float v) {
-                   xr::Settings n = s;
-                   n.body_roll = v;
-                   apply(n);
-               }).enabled = !s.level_horizon;
+               s.body_roll, 0, 1, 0.1f, std::to_string(int(std::lround(s.body_roll * 100))) + "%",
+               setter(&xr::Settings::body_roll))
+            .enabled = !s.level_horizon;
         toggle("Car body in the in-car view", "See your car's bonnet and body around you. Off: GT3's camera alone.",
-               s.show_car, [apply, s](bool v) {
-                   xr::Settings n = s;
-                   n.show_car = v;
-                   apply(n);
-               });
+               s.show_car, setter(&xr::Settings::show_car));
         choice("Windows from inside", "In-car views with the car's body: GT3's dark-tinted glass, or none.",
                {"Clear", "Tinted"}, s.clear_windows ? 0 : 1, [apply, s](int i) {
                    xr::Settings n = s;
@@ -1125,29 +945,13 @@ private:
             return std::string(b);
         };
         slider("Screen size", "Width of the virtual screen for menus and replays.", s.screen_width, 1.2f, 6.0f, 0.2f,
-               metres(s.screen_width), [apply, s](float v) {
-                   xr::Settings n = s;
-                   n.screen_width = v;
-                   apply(n);
-               });
+               metres(s.screen_width), setter(&xr::Settings::screen_width));
         slider("Screen distance", "How far away the virtual screen is.", s.screen_distance, 1.0f, 6.0f, 0.2f,
-               metres(s.screen_distance), [apply, s](float v) {
-                   xr::Settings n = s;
-                   n.screen_distance = v;
-                   apply(n);
-               });
+               metres(s.screen_distance), setter(&xr::Settings::screen_distance));
         slider("HUD size", "Width of the race display panel in front of the car.", s.hud_width, 0.6f, 3.0f, 0.1f,
-               metres(s.hud_width), [apply, s](float v) {
-                   xr::Settings n = s;
-                   n.hud_width = v;
-                   apply(n);
-               });
+               metres(s.hud_width), setter(&xr::Settings::hud_width));
         slider("HUD distance", "How far ahead the race display panel floats.", s.hud_distance, 0.6f, 3.0f, 0.1f,
-               metres(s.hud_distance), [apply, s](float v) {
-                   xr::Settings n = s;
-                   n.hud_distance = v;
-                   apply(n);
-               });
+               metres(s.hud_distance), setter(&xr::Settings::hud_distance));
         auto seat = [](float v) {
             char b[16];
             std::snprintf(b, sizeof(b), "%+.2f m", double(v));
@@ -1167,23 +971,12 @@ private:
                    apply(n);
                });
         slider("Seat side distance", "How far a left or right seat is from the middle of the car.", s.seat_offset, 0.1f, 0.6f,
-               0.02f, metres2(s.seat_offset), [apply, s](float v) {
-                   xr::Settings n = s;
-                   n.seat_offset = v;
-                   apply(n);
-               }).enabled = s.seat_side != xr::SeatSide::Center;
+               0.02f, metres2(s.seat_offset), setter(&xr::Settings::seat_offset))
+            .enabled = s.seat_side != xr::SeatSide::Center;
         slider("Seat height", "In-car views: your eyes above or below the car's camera.", s.seat_height, -0.6f, 0.6f, 0.02f,
-               seat(s.seat_height), [apply, s](float v) {
-                   xr::Settings n = s;
-                   n.seat_height = v;
-                   apply(n);
-               });
+               seat(s.seat_height), setter(&xr::Settings::seat_height));
         slider("Seat forward", "In-car views: your eyes ahead of or behind the car's camera.", s.seat_forward, -0.6f, 0.6f,
-               0.02f, seat(s.seat_forward), [apply, s](float v) {
-                   xr::Settings n = s;
-                   n.seat_forward = v;
-                   apply(n);
-               });
+               0.02f, seat(s.seat_forward), setter(&xr::Settings::seat_forward));
         const std::vector<float>& rates = x->refresh_rates();
         if (!rates.empty()) {
             std::vector<std::string> names;
@@ -1203,22 +996,17 @@ private:
         int si = 0;
         for (int i = 0; i < 6; ++i)
             if (std::fabs(kScales[i] - s.eye_scale) < std::fabs(kScales[si] - s.eye_scale)) si = i;
-        Row& res = choice("3D resolution", "Of the headset's recommended size. Takes effect after a restart.",
-                          {"70%", "80%", "90%", "100%", "110%", "120%"}, si, [apply, s](int i) {
-                              xr::Settings n = s;
-                              n.eye_scale = kScales[i];
-                              apply(n);
-                          });
-        (void)res;
+        choice("3D resolution", "Of the headset's recommended size. Takes effect after a restart.",
+               {"70%", "80%", "90%", "100%", "110%", "120%"}, si, [apply, s](int i) {
+                   xr::Settings n = s;
+                   n.eye_scale = kScales[i];
+                   apply(n);
+               });
         if (!platform::is_mobile())
             toggle("Window view centered",
                    "The computer's window shows a race from the left eye. On: centered where your head looks. Off: "
                    "the eye's whole picture, whose middle points a little to the left.",
-                   s.window_crop, [apply, s](bool v) {
-                       xr::Settings n = s;
-                       n.window_crop = v;
-                       apply(n);
-                   });
+                   s.window_crop, setter(&xr::Settings::window_crop));
         action("Recenter view",
                "Puts the seat and the screen where you are looking now. F9 does it too, and so do the inputs you "
                "give it in Controls.",
@@ -1248,7 +1036,7 @@ private:
             if (missing) shown[size_t(idx)] += " (not connected)";
             choice("Output device",
                    missing ? "Not connected: playing on the system default until it is."
-                           : "Select the speakers or headphones to use for game audio.",
+                           : "",
                    shown, idx, [a, devs](int i) {
                        a->audio().set_output_device(devs[size_t(i)]);
                        a->save_config();
@@ -1299,7 +1087,7 @@ private:
                        a->save_config();
                    });
         }
-        if (!au.ok()) info("Audio device", "Not available", "No audio output device was found.");
+        if (!au.ok()) info("Audio device", "Not available");
         // Ours ([music] next_race; race/race_audio.h RaceMusic::set_first_song).
         const bool same = race::same_song_next_race(app.config().get("music", "next_race").value_or(""));
         choice("Music at race start",
@@ -1327,7 +1115,8 @@ private:
         while (shown.size() > 1 && (shown.back() == '/' || shown.back() == '\\')) shown.pop_back();
         if (mobile) shown = shown.substr(shown.find_last_of("/\\") + 1);
         action("Music folder", std::string("Choose a folder. Music plays directly from it. ") + formats,
-               chosen ? shown : mobile ? "GT3 Revisited > music" : "Default", [this, a] { choose_music_folder(*a); });
+               chosen ? shown : mobile ? "GT3 Revisited > music" : "Default",
+               [this, a] { choose_folder(*a, platform::FolderUse::Music); });
         if (chosen)
             action("Use default music folder", "Use the music folder in the app data directory.", "",
                    [a] { a->set_music_folder(""); });
@@ -1362,8 +1151,7 @@ private:
         info("Songs", songs);
         action("Rescan music folder", "Reads the music folder again.", "", [a] { a->music_library().rescan(); });
         toggle("Show track on pause",
-               "The race song's title and artist on the pause screen, with {L1}/{R1} to skip, and for a moment after "
-               "a skip while driving.",
+               "Show the title and artist on pause and briefly when the track changes.",
                app.show_song(), [a](bool v) {
                    a->config().set("music", "show_song", v ? "on" : "off");
                    a->save_config();
@@ -1397,11 +1185,10 @@ private:
                         to_game_ ? "Return to the main menu to change your save folder."
                                  : "Choose a folder for GT Mode saves and replays. The game uses any existing saves in that "
                                    "folder. If it has none, the game copies your saves there.",
-                        saves_view_.shown, [this, a] { choose_save_folder(*a); });
+                        saves_view_.shown, [this, a] { choose_folder(*a, platform::FolderUse::Saves); });
         r.enabled = !to_game_;
         if (chosen && !saves_view_.reachable)
-            info("Folder access", "Unavailable",
-                 "Check the drive and folder permissions. Choose the folder again or restore the default.");
+            info("Folder access", "Unavailable");
         if (chosen) {
             Row& back = action("Use default save folder",
                                "Use the default folder. If it has no saves, the game copies yours there.",
@@ -1430,16 +1217,19 @@ private:
                });
     }
 
-    void choose_save_folder(App& app) {
-        if (folder_picking_ || to_game_) return;
-        if (!platform::start_folder_pick(app.window(), app.save_folder_chosen() ? app.save_folder() : std::string(),
-                                         platform::FolderUse::Saves)) {
+    void choose_folder(App& app, platform::FolderUse use) {
+        const bool saves = use == platform::FolderUse::Saves;
+        if (folder_picking_ || (saves && to_game_)) return;
+        const std::string start = !saves                     ? app.music_folder()
+                                  : app.save_folder_chosen() ? app.save_folder()
+                                                             : std::string();
+        if (!platform::start_folder_pick(app.window(), start, use)) {
             note_ = "Could not open the folder picker";
             note_left_ = 4;
             return;
         }
         folder_picking_ = true;
-        folder_use_ = platform::FolderUse::Saves;
+        folder_use_ = use;
         app.input().hold_background(true); // macOS: the dialog's sheet takes the window's focus
     }
 
@@ -1460,18 +1250,6 @@ private:
         if (platform::open_user_folder(app.music_folder(), app.data_dir())) return;
         note_ = "Could not open " + app.music_folder();
         note_left_ = 4;
-    }
-
-    void choose_music_folder(App& app) {
-        if (folder_picking_) return;
-        if (!platform::start_folder_pick(app.window(), app.music_folder())) {
-            note_ = "Could not open the folder picker";
-            note_left_ = 4;
-            return;
-        }
-        folder_picking_ = true;
-        folder_use_ = platform::FolderUse::Music;
-        app.input().hold_background(true); // macOS: the dialog's sheet takes the window's focus
     }
 
     void poll_folder_pick(App& app) {
@@ -1512,8 +1290,7 @@ private:
         {
             bool original = to_lower(app.config().get("race", "analog_response").value_or("linear")) == "original";
             choice("Analog response",
-                   "Linear: sticks, triggers, wheels, touch and tilt steer and press exactly as far as you do. "
-                   "Original: GT3's DualShock 2 curves (a dead zone in the stick's centre, pedals full from a light press).",
+                   "Linear follows your input. Original adds GT3's steering dead zone and more sensitive pedals.",
                    {"Linear", "Original"}, original ? 1 : 0, [a](int i) {
                        a->config().set("race", "analog_response", i == 1 ? "original" : "linear");
                        a->save_config();
@@ -1542,9 +1319,6 @@ private:
                 if (xbox.restart) xbox.desc = "Takes effect after restarting GT3 Revisited.";
             }
 #endif
-            // The credit PromptFont asks for (third_party/fonts/promptfont).
-            info("Button icons", "PromptFont by Yukari \"Shinmera\" Hafner");
-            info("", "Available at https://shinmera.com/promptfont");
         }
         for (int p = 0; p < InputManager::kMaxPlayers; ++p) {
             heading(p == 0 ? "Player 1" : "Player 2 (split screen)");
@@ -1603,7 +1377,7 @@ private:
                 });
             }
 
-            if (!in.keyboard_only(p))
+            if (!in.keyboard_only(p)) {
                 toggle("Keyboard",
                        in.keyboard_fallback(p)
                            ? "Off, but no controller drives player 1, so the keyboard still does."
@@ -1613,7 +1387,6 @@ private:
                            a->input().set_keyboard(p, v);
                            a->save_config();
                        });
-            if (!in.keyboard_only(p)) {
                 const float dz = in.steering_deadzone(p);
                 slider(in.wheel_steering(p) ? "Wheel steering dead zone" : "Steering dead zone",
                        "Races. How far the steering moves off the centre before the car steers. A wheel and other "
@@ -1664,6 +1437,9 @@ private:
 #endif
             binding_rows(app, p);
         }
+        // The credit PromptFont asks for (third_party/fonts/promptfont).
+        info("Button icons", "PromptFont by Yukari \"Shinmera\" Hafner");
+        info("", "Available at https://shinmera.com/promptfont");
     }
 
     // A player's controls, inline under their settings: the race actions in driving order, then
@@ -1828,10 +1604,7 @@ private:
         App* a = &app;
         InputManager& in = app.input();
         const std::string label = race ? std::string(race_action_name(t)) : target_name(t);
-        Row& r = add(Row::Kind::Binding, label,
-                     "{Cross}, then the new input: a key replaces the keyboard's, anything else the controller's "
-                     "(Esc, Back or a tap cancels). {Square} adds one. {Select|Delete} clears the highlighted column "
-                     "({Left/Right}).");
+        Row& r = add(Row::Kind::Binding, label, "A new input replaces the binding for that device.");
         r.player = p;
         r.race = race;
         r.target = t;
@@ -1860,12 +1633,9 @@ private:
         App* a = &app;
         InputManager& in = app.input();
         const std::string label(pad_action_name(act));
-        Row& r = add(Row::Kind::Binding, label,
-                     std::string(act == PadAction::RecenterView ? "Puts the seat and the screen where you are looking now."
-                                                                : "In races, while a race song plays.") +
-                         " {Cross}, then hold the inputs together and let go: keys, or a "
-                         "controller's buttons, triggers and stick directions (up to 4; they may share other controls). "
-                         "{Square} adds one. {Select|Delete} clears the highlighted column ({Left/Right}).");
+        Row& r = add(Row::Kind::Binding, label, act == PadAction::RecenterView ?
+                     "Recenter the seat and screen. Hold up to four inputs together, then release." :
+                     "While a race song plays. Hold up to four inputs together, then release.");
         r.player = p;
         r.action = int(act);
         auto chords = [&](BindingSet set) {
@@ -1921,17 +1691,8 @@ private:
     }
 
     void draw_confirm(Ui& ui) {
-        const bool touch = ui.touch(); // (finger-sized buttons)
-        const float w = std::min(440.0f, ui.width() - 24), h = touch ? 92.0f : 78.0f;
-        const float x = std::floor((ui.width() - w) / 2), y = std::floor((ui.height() - h) / 2);
-        ui.fill(x, y, w, h, colors::kPanel);
-        ui.frame(x, y, w, h, colors::kAccent);
-        ui.text_center_in(x, w, y + 14, Ui::elide(confirm_.text, w - 16), colors::kText);
-        const float bw = touch ? 140.0f : 120.0f, bh = touch ? 34.0f : 22.0f, by = y + h - bh - 12;
-        confirm_.cancel_rect = {x + w / 2 - bw - 8, by, bw, bh};
-        confirm_.replace_rect = {x + w / 2 + 8, by, bw, bh};
-        ui.button(confirm_.cancel_rect, "Cancel", !confirm_.replace, false);
-        ui.button(confirm_.replace_rect, confirm_.yes_label, confirm_.replace, false);
+        const std::string lines[] = {confirm_.text};
+        menu_dialog(ui, "Confirm change", lines, "Cancel", confirm_.yes_label, confirm_.replace, confirm_.cancel_rect, confirm_.replace_rect);
     }
 
     // --- binding capture ---------------------------------------------------------------------
@@ -2010,38 +1771,29 @@ private:
     }
 
     void draw_capture(const InputManager& in, Ui& ui) const {
-        const float w = 400, h = 70, x = std::floor((ui.width() - w) / 2), y = std::floor((ui.height() - h) / 2);
-        ui.fill(x, y, w, h, colors::kPanel);
-        ui.frame(x, y, w, h, colors::kAccent);
-        if (capture_.state == Capture::State::WaitRelease) {
-            ui.text_center_in(x, w, y + 20, "Release all inputs...", colors::kText);
-            return;
+        const UiRect safe = ui.safe();
+        const float w = std::min(525.0f, safe.w - 24), h = 162;
+        const float x = safe.x + (safe.w - w) / 2, y = safe.y + (safe.h - h) / 2;
+        const auto& p = ui.palette();
+        ui.fill(0, 0, ui.width(), ui.height(), Color{0, 0, 0, 180});
+        ui.fill(x, y, w, h, p.dark);
+        ui.gradient({x, y, w, 44}, p.chrome, p.panel);
+        ui.label({x + 14, y, w - 28, 44}, (capture_.append ? "Add input for " : "Bind ") + capture_.what, 19, p.ink, 0, FontFace::Title);
+        const bool wait = capture_.state == Capture::State::WaitRelease;
+        std::string line = "Press a key or button, or move a stick, trigger or wheel.";
+        if (wait) line = "Release all inputs.";
+        else if (capture_.action >= 0) {
+            line.clear();
+            for (const auto& source : in.chord_so_far()) line += (line.empty() ? "" : " + ") + in.describe(capture_.player, source);
+            line = line.empty() ? "Hold the inputs together, then release." : line + "    Release to finish";
         }
-        if (capture_.action >= 0) {
-            ui.text_center_in(x, w, y + 12, (capture_.append ? "Add inputs for " : "Inputs for ") + capture_.what,
-                              colors::kAccent);
-            const std::vector<InputSource>& held = in.chord_so_far();
-            std::string so_far;
-            for (const InputSource& s : held) so_far += (so_far.empty() ? "" : " + ") + in.describe(capture_.player, s);
-            ui.text_center_in(x, w, y + 28,
-                              held.empty() ? "Hold them together, then let go" : Ui::elide(so_far + "  (let go to finish)", w - 16),
-                              held.empty() ? colors::kDim : colors::kText);
-            ui.text_center_in(x, w, y + 44,
-                              "Cancels in " + std::to_string(int(std::ceil(std::max(0.0, capture_.timer)))) + "s (Esc, Back or a tap: now)",
-                              colors::kDim);
-            return;
-        }
-        ui.text_center_in(x, w, y + 12, (capture_.append ? "Add input for " : "Press input for ") + capture_.what,
-                          colors::kAccent);
-        ui.text_center_in(x, w, y + 28, "Key, button, trigger, stick or wheel axis", colors::kDim);
-        ui.text_center_in(x, w, y + 44,
-                          "Cancels in " + std::to_string(int(std::ceil(capture_.timer))) + "s (Esc, Back or a tap: now)",
-                          colors::kDim);
+        ui.label({x + 14, y + 50, w - 28, 26}, line, 17, p.ink);
+        if (!wait) ui.label({x + 14, y + 78, w - 28, 22}, "Cancels in " + std::to_string(int(std::ceil(capture_.timer))) + " s", 15, p.muted);
+        menu_button(ui, {x + w - 144, y + h - 53, 136, 48}, "Cancel");
     }
 
-    float key_column_x() const { return lay_.val_x + std::floor(lay_.val_w * 0.58f); }
+    float key_column_x() const { return area_.x + (area_.w - (pitch_ >= 44 ? 50 : 38)) * .71f; }
 
-    // Each player's rumble, then the trigger and wheel effects (all players).
     // Cameras: change view's built-in views, then the player's own cameras (race/custom_cameras.h)
     // in rotation order; a camera's row opens its page (camera_page_) to rename, switch, edit,
     // reorder, copy or delete it. The camera editor is a race (make_camera_editor_screen): it needs
@@ -2051,8 +1803,8 @@ private:
         const std::vector<race::CustomCamera> cams = race::load_custom_cameras(app.config());
         if (new_camera_ && race::find_custom_camera(cams, new_camera_)) // a new camera saved: its page
             camera_page_ = std::exchange(new_camera_, 0), select_first_ = true;
-        if (camera_page_ && race::find_custom_camera(cams, camera_page_)) {
-            build_camera_page(app, cams);
+        if (const race::CustomCamera* c = camera_page_ ? race::find_custom_camera(cams, camera_page_) : nullptr) {
+            build_camera_page(app, cams, size_t(c - cams.data()));
             return;
         }
         camera_page_ = 0;
@@ -2147,10 +1899,8 @@ private:
         if (added > 0) select_camera_ = cams[cams.size() - size_t(added)].id, camera_page_ = 0;
     }
 
-    void build_camera_page(App& app, const std::vector<race::CustomCamera>& cams) {
+    void build_camera_page(App& app, const std::vector<race::CustomCamera>& cams, size_t i) {
         App* a = &app;
-        const size_t i = size_t(std::find_if(cams.begin(), cams.end(), [&](const race::CustomCamera& c) { return c.id == camera_page_; }) -
-                                cams.begin());
         const race::CustomCamera c = cams[i];
         auto store = [a](const std::vector<race::CustomCamera>& v) {
             race::save_custom_cameras(a->config(), v);
@@ -2215,17 +1965,17 @@ private:
     }
 
     void open_camera_page(int id) {
-        camera_page_ = id, select_first_ = true, focus_tabs_ = false;
-        scroll_ = 0;
-        press_ = Press{};
+        camera_page_ = id, select_first_ = true, sections_.focused = false;
+        table_.top();
+        table_.cancel();
     }
 
     // The performance benchmark's results (app/device_test.cpp): what it measured and what each Automatic setting is now.
     void open_bench_page() { // (at its top, where it says what the benchmark found)
-        bench_page_ = true, sel_ = -1, scroll_ = 0, follow_sel_ = false, focus_tabs_ = false, press_ = Press{};
+        bench_page_ = true, sel_ = -1, table_.top(), follow_sel_ = false, sections_.focused = false, table_.cancel();
     }
     void close_bench_page() { // (back on the Display tab, its row selected)
-        bench_page_ = false, sel_ = -1, scroll_ = 0, follow_sel_ = true, press_ = Press{}, select_bench_ = true;
+        bench_page_ = false, sel_ = -1, table_.top(), follow_sel_ = true, table_.cancel(), select_bench_ = true;
     }
     void build_bench(App& app) {
         App* a = &app;
@@ -2261,7 +2011,6 @@ private:
                                            : status;
         Row& apply = action("Apply recommended settings", help, status, [a] { a->use_device_result(); });
         apply.enabled = can_apply;
-        apply.dim = !can_apply;
         if (!recommended && !measured) return;
         info("Graphics", app.device_test_gpu());
 
@@ -2274,7 +2023,9 @@ private:
             return row;
         };
         bench_columns_ = int(rows_.size());
-        info("Results", legacy ? "Older run" : "Recommended").comparison = "Last test";
+        Row& labels = heading("Results");
+        labels.value = legacy ? "Older run" : "Recommended";
+        labels.comparison = "Last test";
         compare("Frame rate", [](const Result& r) {
             if (r.stats.frame_avg <= 0) return std::string("-");
             char b[32];
@@ -2337,8 +2088,8 @@ private:
     void close_camera_page() {
         select_camera_ = camera_page_;
         camera_page_ = 0;
-        scroll_ = 0;
-        press_ = Press{};
+        table_.top();
+        table_.cancel();
     }
 
     // A camera's name: a real keyboard or a pad's letter-by-letter typing (text_field_event), our
@@ -2371,14 +2122,14 @@ private:
     void name_event(App& app, const SDL_Event& e) {
         const bool keyboard = naming_.keyboard.is_open();
         const std::string before = naming_.text;
-        float x = 0, y = 0;
         if (keyboard) {
             naming_.pointer.event(e);
             // A real keyboard's letters only type (W is also Cross, Space Circle, ...); the arrows move between the keys.
             if (e.type == SDL_EVENT_KEY_DOWN && e.key.key != SDLK_UP && e.key.key != SDLK_DOWN && e.key.key != SDLK_LEFT &&
                 e.key.key != SDLK_RIGHT)
                 app.menu().suppress();
-        } else if (pointer_down(e, x, y)) { // the box's buttons; a tap on the field brings a phone's keyboard back
+        } else if (gesture_.feed(e) == Gesture::Result::Tap) {
+            const float x = gesture_.x(), y = gesture_.y();
             if (naming_.ok.contains(x, y)) end_naming(app, true);
             else if (naming_.cancel.contains(x, y)) end_naming(app, false);
             else if (!naming_.text.empty() && naming_.clear.contains(x, y)) naming_.text.clear(), naming_.blink = 0;
@@ -2400,43 +2151,34 @@ private:
             n.keyboard.draw(ui, n.text);
             return;
         }
-        const bool touch = ui.touch();
-        const UiRect& S = ui.safe();
-        const float fh = touch ? 34.0f : 22.0f, bh = touch ? 32.0f : 20.0f;
-        const float w = std::min(touch ? 480.0f : 420.0f, S.w - 24), h = 28 + fh + 10 + bh + 12 + (touch ? 0.0f : 14.0f);
-        const float x = std::floor(S.x + (S.w - w) / 2), y = touch ? S.y + 12 : std::floor((ui.height() - h) / 2 - 16);
-        ui.fill(0, 0, ui.width(), ui.height(), Color{0, 0, 0, 120});
-        ui.fill_round(x, y, w, h, 6, colors::kPanel);
-        ui.frame_round(x, y, w, h, 6, 1, colors::kAccent);
-        ui.text(x + 12, y + 10, "Camera name", colors::kAccent);
-        n.field = {x + 12, y + 26, w - 24, fh};
-        ui.fill_round(n.field.x, n.field.y, n.field.w, n.field.h, 4, colors::kBackground);
-        ui.frame_round(n.field.x, n.field.y, n.field.w, n.field.h, 4, 1.5f, colors::kAccent);
-        // Clear, inside the field's end.
-        const float cw = std::ceil(Ui::text_width("Clear")) + (touch ? 20 : 14);
-        n.clear = {n.field.right() - cw - 3, n.field.y + 3, cw, n.field.h - 6};
-        if (!n.text.empty()) ui.button(n.clear, "Clear", false, false);
-        // The text with its end in view, and the caret after it (blinking once a second).
-        const float room = n.field.w - 16 - (n.text.empty() ? 0 : cw + 6);
+        const UiRect safe = ui.safe();
+        const auto& p = ui.palette();
+        const float w = std::min(475.0f, safe.w - 24), h = 152;
+        const float x = safe.x + (safe.w - w) / 2, y = ui.touch() ? safe.y + 6 : safe.y + (safe.h - h) / 2;
+        ui.fill(0, 0, ui.width(), ui.height(), Color{0, 0, 0, 164});
+        ui.fill(x, y, w, h, p.dark);
+        ui.label({x + 14, y, w - 28, 42}, "Camera name", 19, p.ink, 0, FontFace::Title);
+        n.field = {x + 10, y + 42, w - 20, 46};
+        ui.fill(n.field.x, n.field.y, n.field.w, n.field.h, p.deep);
+        n.clear = {n.field.right() - 84, n.field.y, 84, n.field.h};
+        if (!n.text.empty()) menu_button(ui, n.clear, "Clear");
+        const float room = n.field.w - 102;
         std::string shown = n.text;
-        for (size_t from = 0; Ui::text_width(shown) > room - 4 && from < n.text.size();) shown = "..." + n.text.substr(++from);
-        const float tx = n.field.x + 8, ty = std::floor(n.field.y + (n.field.h - Ui::kChar) / 2);
-        ui.text(tx, ty, shown, colors::kText);
-        if (std::fmod(n.blink, 1.0) < 0.6) ui.fill(tx + std::ceil(Ui::text_width(shown)) + 1, n.field.y + 4, 1.5f, n.field.h - 8, colors::kAccent);
-        // Cancel and OK under it, on the right.
-        const float bw = touch ? 110.0f : 90.0f, by = n.field.bottom() + 10;
-        n.ok = {x + w - 12 - bw, by, bw, bh};
-        n.cancel = {n.ok.x - 8 - bw, by, bw, bh};
-        ui.button(n.cancel, "Cancel", false, false);
-        ui.button(n.ok, "OK", false, false, true);
-        if (!touch)
-            ui.text(x + 12, by + bh + 6,
-                    Ui::clip(Ui::prompts_keyboard() ? "{Cross|Return}: OK    {Circle|Escape}: cancel"
-                                                    : "{Up/Down}: letter    {Right}: add    {Left}: delete    {Cross}: OK    {Circle}: cancel",
-                             w - 24),
-                    colors::kDim);
+        while (!shown.empty() && Ui::measure(shown, 17) > room) {
+            shown.erase(0, 1);
+            while (!shown.empty() && (static_cast<unsigned char>(shown.front()) & 0xc0) == 0x80) shown.erase(0, 1);
+        }
+        ui.label({n.field.x + 8, n.field.y, room, n.field.h}, shown, 17, p.ink);
+        if (std::fmod(n.blink, 1.0) < .6) ui.fill(n.field.x + 9 + Ui::measure(shown, 17), n.field.y + 12, 2, 22, p.edge);
+        n.ok = {x + w - 136, y + h - 54, 126, 48};
+        n.cancel = {n.ok.x - 130, n.ok.y, 126, 48};
+        menu_button(ui, n.cancel, "Cancel");
+        menu_button(ui, n.ok, "OK", true);
+        if (!ui.touch()) ui.footer(Ui::prompts_keyboard() ? "{Cross|Return} OK   {Circle|Escape} Cancel" :
+                                   "{Up/Down} Letter   {Right} Add   {Left} Delete   {Cross} OK   {Circle} Cancel");
     }
 
+    // Each player's rumble, then the trigger and wheel effects (all players).
     void build_ffb(App& app) {
         App* a = &app;
         InputManager& in = app.input();
@@ -2483,36 +2225,25 @@ private:
             a->input().set_ffb_config(n);
             a->save_config();
         };
-        toggle("Force feedback", "Master switch for trigger effects and wheel forces.", c.enabled, [apply, c](bool v) {
-            ForceFeedbackConfig n = c;
-            n.enabled = v;
-            apply(n);
-        });
+        // A row's callback: `c` with `field` set to the row's value, applied.
+        auto setter = [apply, c]<class T>(T ForceFeedbackConfig::*field) {
+            return [apply, c, field](T v) {
+                ForceFeedbackConfig n = c;
+                n.*field = v;
+                apply(n);
+            };
+        };
+        toggle("Force feedback", "Master switch for trigger effects and wheel forces.", c.enabled,
+               setter(&ForceFeedbackConfig::enabled));
         size_t base = rows_.size();
         toggle("Trigger effects", "DualSense brake resistance, ABS pulse and edge-of-grip buzz; Xbox impulse triggers.", c.triggers,
-                          [apply, c](bool v) {
-                              ForceFeedbackConfig n = c;
-                              n.triggers = v;
-                              apply(n);
-                          });
+               setter(&ForceFeedbackConfig::triggers));
         slider("Trigger resistance", "The brake trigger: how hard a DualSense's pushes back, how strongly an Xbox pad's throbs.",
-                          c.trigger_force, 0, 1, 0.05f, percent(c.trigger_force), [apply, c](float v) {
-                              ForceFeedbackConfig n = c;
-                              n.trigger_force = v;
-                              apply(n);
-                          });
+               c.trigger_force, 0, 1, 0.05f, percent(c.trigger_force), setter(&ForceFeedbackConfig::trigger_force));
         slider("Throttle buzz", "How strongly the throttle trigger buzzes at the edge of grip (0: not at all).",
-                          c.throttle_buzz, 0, 1, 0.05f, percent(c.throttle_buzz), [apply, c](float v) {
-                              ForceFeedbackConfig n = c;
-                              n.throttle_buzz = v;
-                              apply(n);
-                          });
+               c.throttle_buzz, 0, 1, 0.05f, percent(c.throttle_buzz), setter(&ForceFeedbackConfig::throttle_buzz));
         toggle("Wheel force feedback", "Steering force and centring spring on force-feedback wheels.", c.wheel,
-                          [apply, c](bool v) {
-                              ForceFeedbackConfig n = c;
-                              n.wheel = v;
-                              apply(n);
-                          });
+               setter(&ForceFeedbackConfig::wheel));
         static const char* const kWheelModes[] = {"auto", "modern", "gt3"};
         const int wheel_mode = c.wheel_mode == "gt3" ? 2 : c.wheel_mode == "modern" ? 1 : 0;
         choice("Wheel force",
@@ -2524,37 +2255,17 @@ private:
                    apply(n);
                });
         slider("Wheel strength", "Overall wheel force (100% = default, up to 200%).", c.strength, 0, 2, 0.05f,
-                          percent(c.strength), [apply, c](float v) {
-                              ForceFeedbackConfig n = c;
-                              n.strength = v;
-                              apply(n);
-                          });
+               percent(c.strength), setter(&ForceFeedbackConfig::strength));
         slider("Steering force", "The force from the road and the tyres, 0% for the spring alone.", c.steering, 0, 1,
-                          0.05f, percent(c.steering), [apply, c](float v) {
-                              ForceFeedbackConfig n = c;
-                              n.steering = v;
-                              apply(n);
-                          });
+               0.05f, percent(c.steering), setter(&ForceFeedbackConfig::steering));
         slider("Centring spring",
                c.gt3_wheel() ? "A plain spring at every speed, as a wheel's own (GT3 sends none), 0% for the force alone."
                              : "Self-centring spring of the wheel at speed, 0% for the force alone.",
-               c.spring, 0, 1, 0.05f, percent(c.spring), [apply, c](float v) {
-                   ForceFeedbackConfig n = c;
-                   n.spring = v;
-                   apply(n);
-               });
+               c.spring, 0, 1, 0.05f, percent(c.spring), setter(&ForceFeedbackConfig::spring));
         slider("Understeer lightening", "How much lighter the wheel goes when the front tyres stop turning the car.",
-                          c.understeer, 0, 1, 0.05f, percent(c.understeer), [apply, c](float v) {
-                              ForceFeedbackConfig n = c;
-                              n.understeer = v;
-                              apply(n);
-                          });
+               c.understeer, 0, 1, 0.05f, percent(c.understeer), setter(&ForceFeedbackConfig::understeer));
         toggle("Invert wheel force", "Flip the steering force if your wheel pulls the wrong way.", c.invert,
-                          [apply, c](bool v) {
-                              ForceFeedbackConfig n = c;
-                              n.invert = v;
-                              apply(n);
-                          });
+               setter(&ForceFeedbackConfig::invert));
         // base+0 triggers, +1 resistance, +2 throttle buzz, +3 wheel, +4 mode, +5 strength, +6 steering, +7 spring,
         // +8 understeer, +9 invert.
         for (size_t i = base; i < base + 10; ++i) rows_[i].enabled = c.enabled;
@@ -2562,8 +2273,7 @@ private:
         if (!c.wheel)
             for (size_t i = base + 4; i < base + 10; ++i) rows_[i].enabled = false;
         if (c.gt3_wheel()) rows_[base + 8].enabled = false;
-        info("Device (player 1)", app.input().device_name(0),
-             "Effects are felt while driving.");
+        info("Device (player 1)", app.input().device_name(0));
     }
 
     void build_touch(App& app) {
@@ -2573,10 +2283,17 @@ private:
             a->touch().controls().configure(n);
             a->save_config();
         };
-        bool desktop = touch_hidden();
+        // A row's callback: `c` with `field` set to the row's value, applied.
+        auto setter = [apply, c]<class T>(T TouchConfig::*field) {
+            return [apply, c, field](T v) {
+                TouchConfig n = c;
+                n.*field = v;
+                apply(n);
+            };
+        };
+        bool desktop = !platform::is_mobile();
         if (desktop) info("On this computer", "Only used with a touchscreen");
         add(Row::Kind::Preview, "Preview", "");
-        size_t first = rows_.size();
         const bool custom = c.customized(TouchLayout::Driving) || c.customized(TouchLayout::Menu);
         action("Customize layout...", "Drag each control where you want it, resize it with a pinch or +/-, or hide it.",
                custom ? "Custom" : "Default", [a, this] { a->push(make_touch_editor_screen(exit_to_game())); });
@@ -2600,56 +2317,22 @@ private:
                    apply(n);
                });
         slider("Pedal minimum", "Pressure at the bottom of a pedal (position mode).", c.pedal_min, 0, 1, 0.05f,
-               percent(c.pedal_min), [apply, c](float v) {
-                   TouchConfig n = c;
-                   n.pedal_min = v;
-                   apply(n);
-               });
+               percent(c.pedal_min), setter(&TouchConfig::pedal_min));
         slider("Steering range", "Drag distance for full lock, as a share of the screen width.", c.steer_range, 0.03f,
-               0.5f, 0.01f, percent(c.steer_range), [apply, c](float v) {
-                   TouchConfig n = c;
-                   n.steer_range = v;
-                   apply(n);
-               });
+               0.5f, 0.01f, percent(c.steer_range), setter(&TouchConfig::steer_range));
         toggle("Look around", "Drag sideways on the open screen, away from the controls, to turn the camera; "
                               "drag farther to look behind. Let go and it turns back.",
-               c.look, [apply, c](bool v) {
-                   TouchConfig n = c;
-                   n.look = v;
-                   apply(n);
-               });
+               c.look, setter(&TouchConfig::look));
         slider("Tilt range", "Tilt steering: roll the device this far for full lock.", c.tilt_range, 10, 90,
-               1.0f, std::to_string(int(std::lround(c.tilt_range))) + " deg", [apply, c](float v) {
-                   TouchConfig n = c;
-                   n.tilt_range = v;
-                   apply(n);
-               });
+               1.0f, std::to_string(int(std::lround(c.tilt_range))) + " deg", setter(&TouchConfig::tilt_range));
         slider("Tilt deadzone", "Tilt steering ignores this much turn around the centre.", c.tilt_deadzone, 0, 0.5f,
-               0.01f, percent(c.tilt_deadzone), [apply, c](float v) {
-                   TouchConfig n = c;
-                   n.tilt_deadzone = v;
-                   apply(n);
-               });
+               0.01f, percent(c.tilt_deadzone), setter(&TouchConfig::tilt_deadzone));
         slider("Opacity", "How solid the on-screen controls are drawn.", c.opacity, 0.05f, 1, 0.05f, percent(c.opacity),
-               [apply, c](float v) {
-                   TouchConfig n = c;
-                   n.opacity = v;
-                   apply(n);
-               });
+               setter(&TouchConfig::opacity));
         slider("Size", "Size of the on-screen controls.", c.size, 0.6f, 1.6f, 0.05f, percent(c.size),
-               [apply, c](float v) {
-                   TouchConfig n = c;
-                   n.size = v;
-                   apply(n);
-               });
+               setter(&TouchConfig::size));
         toggle("Left-handed", "Mirror the layout: pedals on the left, steering on the right.", c.left_handed,
-               [apply, c](bool v) {
-                   TouchConfig n = c;
-                   n.left_handed = v;
-                   apply(n);
-               });
-        if (desktop)
-            for (size_t i = first; i < rows_.size(); ++i) rows_[i].dim = true;
+               setter(&TouchConfig::left_handed));
     }
 
     // The Disc & saves page's slow answers, found once per disc and visit: its rows are built on every
@@ -2659,7 +2342,7 @@ private:
         const Disc* disc = nullptr;
         std::vector<std::string> library; // App::recent_discs() as of the last look
         bool stale = true;                // look again (another page, back in the foreground)
-        std::string physics, physics_desc;
+        std::string physics;
         std::vector<char> there; // per library image: found
         std::vector<std::optional<platform::DiscRecord>> records;
     } disc_view_;
@@ -2672,22 +2355,18 @@ private:
         v.disc = app.disc();
         v.library = std::move(library);
         v.there.clear(), v.records.clear();
-        for (const std::string& p : v.library) v.there.push_back(disc_available(p)), v.records.push_back(app.disc_record(p));
-        v.physics.clear(), v.physics_desc.clear();
+        for (const std::string& p : v.library) v.there.push_back(App::disc_available(p)), v.records.push_back(app.disc_record(p));
+        v.physics.clear();
         if (!app.disc()) return;
         // The race physics (race_physics: the disc's own, or GT3's standing in for a program it does not know).
-        std::string why;
-        if (const auto exact = race::exact_program_data(*app.vfs(), &why); !exact) {
-            v.physics = "Unavailable", v.physics_desc = "Could not read the game program. See the log for details.";
+        if (const auto exact = race::exact_program_data(*app.vfs()); !exact) {
+            v.physics = "Unavailable";
         } else if (const race::RacePhysics how = race::race_physics(*exact); how.own && exact->changed()) {
             v.physics = std::string(race::race_core_name(how.core)) + " (modified)";
-            v.physics_desc = "Offline races use the modified physics values from this disc. Online races and demos "
-                             "use the original Gran Turismo 3 values.";
         } else if (how.own) {
             v.physics = race::race_core_name(how.core);
         } else {
             v.physics = std::string(race::race_core_name(how.core)) + " (fallback)";
-            v.physics_desc = "This disc uses an unsupported physics model. Races use Gran Turismo 3 physics instead.";
         }
     }
 
@@ -2708,11 +2387,9 @@ private:
                 info("Disc status", "Recognized by disc ID");
             else info("Disc status", "Unknown release");
             if (d.key != region_key(d.region))
-                info("Saves and replays", "Separate (" + d.key + ")",
-                     "This disc has separate saves, replays and mod settings. Find the files in saves/" + d.key +
-                         " and replays/" + d.key + ".");
-            info("Race physics", disc_view_.physics, disc_view_.physics_desc);
-            info("File name", platform::disc_file_name(current), "");
+                info("Saves and replays", "Separate (" + d.key + ")");
+            info("Race physics", disc_view_.physics);
+            info("File name", platform::disc_file_name(current));
         } else {
             info("Current disc", "None");
         }
@@ -2722,7 +2399,7 @@ private:
                incomplete ? app.disc()->info().problem : "Choose an ISO or CHD file to open it and add it to your disc library.",
                "", [a] { a->show_open_dialog(); });
         if (!app.last_error().empty())
-            info("Last error", app.last_error(), elide_middle(app.failed_disc_path(), 77));
+            info("Last error", app.last_error());
 
         build_saves(app);
 
@@ -2739,14 +2416,13 @@ private:
                 (rec && !rec->description.empty() ? rec->description + (rec->modified ? ", modified" : "") + ": " : "") +
                 elide_middle(p, 72) + ". ";
             Row& r = action(platform::disc_file_name(p),
-                            where + (is_current ? "Current disc. {Square}: remove from library."
-                                     : ok       ? "{Cross}: switch discs and return to the title screen. {Square}: remove from library."
-                                                : "File not found. Check the drive or press {Square} to remove the entry."),
+                            where + (is_current ? "Current disc."
+                                     : ok       ? "Opens this disc at its title screen."
+                                                : "File missing. Check the drive or remove the entry."),
                             is_current ? "In use" : !ok ? "Missing" : what, [a, p, is_current] {
                                 if (!is_current) a->request_disc(p);
                             });
             r.enabled = ok;
-            r.dim = is_current;
             r.remove = [a, p] { a->forget_recent_disc(p); };
         }
     }
@@ -2757,7 +2433,6 @@ private:
     // (make_settings_screen's focus kSettingsFocusExpert).
     void build_expert(App& app) {
         App* a = &app;
-        heading("Expert mode");
         expert_row_ = int(rows_.size());
         toggle("Expert mode",
                "Your own rules for GT Mode and arcade Single Race: race length, tire wear, opponents, catch-up and grid "
@@ -2813,7 +2488,7 @@ private:
         App* a = &app;
         // PAL: the language chosen at the first start; the other discs have one.
         if (!app.vfs()) {
-            info("Language", "No disc", "The disc's language: menus, race screens and units follow it.");
+            info("Language", "No disc");
         } else if (const std::vector<Language> langs = app.vfs()->region().languages(); langs.size() > 1) {
             std::vector<std::string> names;
             int cur = 0;
@@ -2825,8 +2500,7 @@ private:
                 a->set_language(text::language_code(langs[size_t(i)]));
             });
         } else {
-            info("Language", text::language_name(app.vfs()->language()),
-                 "This disc has one language. Menus, race screens and units follow it.");
+            info("Language", text::language_name(app.vfs()->language()));
         }
         // [race] units: the disc's own (its language's: mph on the North American disc, km/h on
         // the European and Japanese ones) unless one is picked; menus and races follow it.
@@ -2834,8 +2508,7 @@ private:
         std::string disc_unit = "Disc default";
         if (app.vfs()) disc_unit += language_units(app.vfs()->language()).mph ? " (mph)" : " (km/h)";
         choice("Speed units",
-               "Speeds in races and menus; distances follow (miles or km). Disc default: mph on the North "
-               "American disc, km/h on the European and Japanese ones.",
+               "Distance uses the corresponding unit, miles or kilometers.",
                {disc_unit, "km/h", "mph"}, unit ? (*unit ? 2 : 1) : 0, [a](int i) {
                    if (i == 0) a->config().remove("race", "units");
                    else a->config().set("race", "units", i == 2 ? "mph" : "kmh");
@@ -2928,6 +2601,10 @@ private:
                    discord_status().show_join_code(app), [a](bool v) { discord_status().set_show_join_code(*a, v); });
             info("Discord", discord_status().status_text());
         }
+        heading("RetroAchievements");
+        action("Casual Mode", "Sign in, view this disc's achievements and see your progress.",
+               a->achievements.signed_in() ? a->achievements.account() : "Sign in",
+               [a] { a->push(make_achievements_screen()); });
         heading("Online battle");
         {
             const std::string v = to_lower(app.config().get("online", "liveries").value_or("ask"));
@@ -2941,13 +2618,12 @@ private:
                    });
         }
         std::string server = app.config().get("online", "server").value_or(kDefaultServer);
-        info("Relay server", server.empty() ? kDefaultServer : server,
-             "Change it in the online lobby (Relay server). The update check asks the same server.");
+        info("Relay server", server.empty() ? kDefaultServer : server);
 
         heading("Startup");
         bool hub = to_lower(app.config().get("app", "start").value_or("")) == "hub";
-        choice("Start in", "Game: opening movie and title menu. Developer options: the tools list.",
-               {"Game", "Developer options"}, hub ? 1 : 0, [a](int i) {
+        choice("Start in", "Choose the screen to open at launch.",
+               {"Game", "Developer tools"}, hub ? 1 : 0, [a](int i) {
                    a->config().set("app", "start", i ? "hub" : "game");
                    a->save_config();
                });
@@ -2970,8 +2646,6 @@ private:
 
     // --- behaviour ---------------------------------------------------------
 
-    static bool touch_hidden() { return !platform::is_mobile(); }
-
     int first_selectable() const {
         for (size_t i = 0; i < rows_.size(); ++i)
             if (rows_[i].selectable()) return int(i);
@@ -2983,13 +2657,6 @@ private:
     bool can_focus(const Row& row) const { return row.selectable() || (bench_page_ && row.kind == Row::Kind::Info); }
 
     void move(int dir) {
-        if (focus_tabs_) {
-            if (dir > 0) {
-                focus_tabs_ = false;
-                sel_ = first_selectable();
-            }
-            return;
-        }
         int n = int(rows_.size());
         for (int i = sel_ + dir; i >= 0 && i < n; i += dir)
             if (can_focus(rows_[i])) {
@@ -2997,8 +2664,8 @@ private:
                 return;
             }
         if (dir < 0 && !sub_page()) {
-            focus_tabs_ = true; // up past the first option: the tab bar
-            scroll_ = 0;
+            sections_.focused = true; // Up from the first row returns to the sections.
+            table_.top();
         }
     }
 
@@ -3008,10 +2675,9 @@ private:
         camera_page_ = select_camera_ = 0;
         bench_page_ = false;
         sel_ = -1;
-        scroll_ = 0;
+        table_.top();
         follow_sel_ = true;
-        dragging_ = -1;
-        press_ = Press{};
+        table_.cancel();
         disc_view_.stale = true;
         build(app);
     }
@@ -3066,114 +2732,77 @@ private:
         };
     }
     std::string footer_hint() const {
-        const std::string back = tab_ == kCameras && camera_page_ ? "    {Triangle}: back to all cameras"
-                                 : tab_ == kDisplay && bench_page_ ? "    {Triangle}: back to Display"
-                                 : to_game_                        ? "    {Triangle}: back to game"
-                                                                   : "    {Triangle}: back";
-        if (sel_ < 0 || sel_ >= int(rows_.size()) || focus_tabs_) return "{Left/Right}: section" + back;
+        std::string back = "    {Triangle} Back";
+        if (tab_ == kCameras && camera_page_) back += " to all cameras";
+        else if (tab_ == kDisplay && bench_page_) back += " to Display";
+        else if (!sections_.focused && Ui::prompts_keyboard()) back = "    {Triangle|Escape} Sections";
+        else if (to_game_) back += " to game";
+        if (sections_.focused) return "{Up/Down} Section   {Cross} Options" + back;
+        if (sel_ < 0 || sel_ >= int(rows_.size())) return back.substr(4);
         const Row& r = rows_[sel_];
         if (bench_page_ && (r.kind == Row::Kind::Info || !r.enabled)) return "{Up/Down}: scroll" + back;
         switch (r.kind) {
-        case Row::Kind::Toggle: return "{Left/Right}: switch" + back;
-        case Row::Kind::Choice: return "{Left/Right}: change" + back;
-        case Row::Kind::Slider: return "{Left/Right}: adjust (or drag)" + back;
+        case Row::Kind::Toggle: return "{Left/Right} Switch" + back;
+        case Row::Kind::Choice: return "{Left/Right} Change" + back;
+        case Row::Kind::Slider: return "{Left/Right} Adjust" + back;
         case Row::Kind::Binding:
-            return r.enabled ? "{Cross}: rebind  {Square}: add  {Select|Delete}: clear  {Left/Right}: column" + back : back.substr(4);
+            return r.enabled ? "{Cross} Rebind  {Square} Add  {Select|Delete} Clear  {Left/Right} Column" + back : back.substr(4);
         default:
-            if (r.field) return "{Cross}: rename" + back;
-            return (r.remove ? "{Cross}: open    {Square}: remove" : "{Cross}: open") + back;
+            if (r.field) return "{Cross} Rename" + back;
+            if (r.remove && !r.enabled) return "{Square} Remove" + back;
+            return (r.remove ? "{Cross} Open    {Square} Remove" : "{Cross} Open") + back;
         }
     }
 
-    void draw_row(App& app, Ui& ui, const Row& r, float y, float h, bool selected, bool pressed) {
-        const UiRect& S = ui.safe();
-        const bool touch = ui.touch();
-        const float ty = std::floor(y + (h - Ui::kChar) / 2), cy = y + h / 2;
-        const float x0 = S.x + 6, x1 = S.right() - 8;
-        if (r.kind == Row::Kind::Heading) {
-            float hy = std::floor(y + h - 12);
-            ui.text(lay_.label_x - 8, hy, r.label, colors::kAccent);
-            float lx = lay_.label_x - 8 + Ui::text_width(r.label) + 8;
-            ui.fill(lx, hy + 4, (r.columns ? lay_.val_x - 8 : x1) - lx, 1, colors::kOutline);
-            if (r.columns) {
-                ui.text(lay_.val_x, hy, "Controller", colors::kDim);
-                ui.text(key_column_x() + 8, hy, "Keyboard", colors::kDim);
-            }
-            return;
-        }
+    void draw_row(App& app, Ui& ui, int i, UiRect box, bool selected, bool down) {
+        using Style = MenuField::Style;
+        const Row& r = rows_[size_t(i)];
+        const auto& p = ui.palette();
         if (r.kind == Row::Kind::Preview) {
-            ui.text(lay_.label_x, y + 8, r.label, colors::kDim);
-            const float px = lay_.val_x - (touch ? 40 : 60);
-            float ly = y + 22;
-            for (const std::string& line :
-                 Ui::wrap("Driving layout with these settings and your custom layout.", px - lay_.label_x - 12))
-                ui.text(lay_.label_x, ly, line, colors::kDim), ly += 11;
-            const bool inside = y >= lay_.list.y - 0.5f && y + h <= lay_.list.bottom() + 0.5f;
-            app.touch().draw_preview(ui, {px, y + 4, x1 - px, h - 8}, inside);
+            ui.label({box.x + 14, box.y, box.w * .34f, box.h}, r.label, 16, p.faint);
+            const bool inside = box.y >= area_.y && box.bottom() <= area_.bottom();
+            app.touch().draw_preview(ui, {box.x + box.w * .4f, box.y + 5, box.w * .6f - 14, box.h - 10}, inside);
             return;
         }
-        if (selected || pressed) {
-            ui.fill_round(x0, y + 1, x1 - x0, h - 2, touch ? 6.0f : 3.0f, pressed ? Color{62, 70, 100} : colors::kHighlight);
-            ui.fill_round(x0, y + 4, 3, h - 8, 1.5f, colors::kAccent);
-        } else if (touch && r.selectable()) {
-            ui.fill(x0 + 8, y + h - 1, x1 - x0 - 16, 1, Color{34, 37, 48}); // row separators
+        if (selected && r.kind == Row::Kind::Info) ui.fill(box.x, box.y, 4, box.h, p.key);
+        if (!r.comparison.empty()) {
+            const bool title = r.kind == Row::Kind::Heading;
+            if (title) ui.fill(box.x, box.y, box.w, box.h, p.light);
+            else ui.fill(box.x + 12, box.bottom() - 1, box.w - 18, 1, p.line);
+            const float split = box.x + box.w * .43f;
+            const float width = (box.right() - split - 12) / 2;
+            const Color ink = title ? p.key : p.text;
+            ui.label({box.x + 13, box.y, split - box.x - 22, box.h}, r.label, 16, title ? p.key : p.faint);
+            ui.label({split, box.y, width - 6, box.h}, r.value, 16, ink);
+            ui.label({split + width, box.y, width, box.h}, r.comparison, 16, ink);
+            return;
         }
-        const bool grey = !r.enabled || r.dim;
-        Color label = r.kind == Row::Kind::Info ? colors::kDim : grey ? colors::kDim : selected ? colors::kAccent : colors::kText;
-        const float meter_w = r.kind == Row::Kind::Binding ? 60 : 0; // its live meter, left of the value
-        std::string lbl = Ui::elide(r.label, lay_.val_x - lay_.label_x - 12 - meter_w);
-        ui.text(lay_.label_x, ty, lbl, label);
-        if (r.restart && lay_.label_x + Ui::text_width(lbl) + 16 + Ui::text_width("RESTART") < lay_.val_x)
-            ui.tag(lay_.label_x + Ui::text_width(lbl) + 8, ty, "RESTART", colors::kAccent);
-
-        const float vx = lay_.val_x, vw = lay_.val_w;
-        Color val = grey ? colors::kDim : colors::kText;
-        switch (r.kind) {
-        case Row::Kind::Toggle: ui.toggle_pill(vx, cy, r.on, !grey); break;
-        case Row::Kind::Choice: {
-            Color arrow = !grey ? (selected ? colors::kAccent : colors::kText) : colors::kOutline;
-            if (touch) { // tap targets for the two halves
-                const float bw = 26, bh = h - 8;
-                ui.fill_round(vx, y + 4, bw, bh, 5, Color{40, 43, 54});
-                ui.fill_round(vx + vw - bw, y + 4, bw, bh, 5, Color{40, 43, 54});
-                ui.text_center_in(vx, bw, ty, "<", arrow);
-                ui.text_center_in(vx + vw - bw, bw, ty, ">", arrow);
-            } else {
-                ui.text(vx, ty, "<", arrow);
-                ui.text_right(vx + vw, ty, ">", arrow);
+        if (r.columns || r.kind == Row::Kind::Binding) {
+            const float kx = key_column_x();
+            const float vx = box.x + (box.w - (ui.touch() ? 50 : 38)) * .41f;
+            const float end = box.right() - (ui.touch() ? 50 : 38);
+            if (r.columns) {
+                ui.fill(box.x, box.y, box.w, box.h, p.light);
+                ui.label({box.x + 13, box.y, vx - box.x - 22, box.h}, r.label, 16, p.key, 0, FontFace::Title);
+                ui.label({vx, box.y, kx - vx, box.h}, "Controller", 15, p.faint);
+                ui.label({kx + 6, box.y, end - kx, box.h}, "Keyboard", 15, p.faint);
+                return;
             }
-            ui.text_center_in(vx, vw, ty, Ui::elide(r.value, vw - (touch ? 60 : 32)), val);
-            break;
-        }
-        case Row::Kind::Slider:
-            ui.slider(vx, cy, lay_.slider_w, r.frac, selected, !grey);
-            ui.text_right(vx + vw, ty, r.value, val);
-            break;
-        case Row::Kind::Action:
-            if (r.field) { // a text box with its text, and what a tap does
-                const float bh = h - (touch ? 8 : 4), by = std::floor(cy - bh / 2), rad = touch ? 5.0f : 3.0f;
-                ui.fill_round(vx, by, vw, bh, rad, colors::kBackground);
-                ui.frame_round(vx, by, vw, bh, rad, 1, selected ? colors::kAccent : colors::kOutline);
-                const char* edit = touch ? "Tap to rename" : "Rename";
-                const float ew = Ui::text_width(edit);
-                ui.text(vx + 8, ty, Ui::elide(r.value, vw - ew - 28), colors::kText);
-                ui.text_right(vx + vw - 8, ty, edit, selected ? colors::kAccent : colors::kDim);
-                break;
-            }
-            ui.text(vx, ty, Ui::elide(r.value, vw - 16), r.enabled || r.dim ? colors::kDim : colors::kBad);
-            if (r.enabled && !r.dim) ui.text_right(vx + vw, ty, ">", selected ? colors::kAccent : colors::kOutline);
-            break;
-        case Row::Kind::Info:
-            if (r.comparison.empty()) ui.text(vx, ty, Ui::elide(r.value, vw), colors::kText);
-            else {
-                ui.text(vx, ty, Ui::elide(r.value, vw / 2 - 4), colors::kText);
-                ui.text(vx + vw / 2, ty, Ui::elide(r.comparison, vw / 2), colors::kText);
-            }
-            break;
-        case Row::Kind::Binding: {
-            const InputManager& in = app.input();
+            // Bindings have two live columns in place of the numeric steppers.
+            const MenuField background{Style::Fact, {}, {}};
+            if (selected || down) ui.selection(box, down);
+            else background.draw(ui, box, false, false, i);
+            MenuField::Place hit{box, {}, {}, {}, {end, box.y, box.right() - end - 6, box.h}, {}, i};
+            const bool on = selected || down;
+            const Color ink = on ? p.ink : r.enabled ? p.text : p.faint;
+            ui.label(hit.more, "...", 20, on ? p.ink : p.key, .5f);
+            ui.fill(end, box.y + 5, 1, box.h - 10, p.line);
+            table_.add(hit);
+            const auto& in = app.input();
             const PadState& pad = r.race ? in.race_pad(r.player) : in.pad(r.player);
-            const float mx = vx - meter_w, mw = 44, my = std::floor(cy - 3);
+            const float mw = std::clamp(box.w * .055f, 23.0f, 45.0f), mx = vx - mw - 10;
+            const float my = box.y + box.h / 2 - 3;
+            ui.label({box.x + 13, box.y, mx - box.x - 18, box.h}, r.label, 15, ink);
             if (r.action >= 0) {
                 const bool held = in.action_held(r.player, PadAction(r.action));
                 ui.bar(mx, my, mw, 6, held ? 1.0f : 0.0f, held ? colors::kGood : colors::kDim);
@@ -3190,19 +2819,23 @@ private:
                 ui.fill(w >= 0 ? c : c + w, my, std::fabs(w), 6, colors::kAccent);
                 ui.frame(mx, my, mw, 6, colors::kHighlight);
             }
-            const float kx = key_column_x();
-            auto column = [&](float x, float w, const std::string& text, bool active) {
-                const Color c = text.empty() ? colors::kOutline : !r.enabled ? colors::kDim
-                                : selected && active ? colors::kAccent : colors::kText;
-                ui.text(x, ty, Ui::elide(text.empty() ? "-" : text, w), c);
+            const auto column = [&](float x, float w, const std::string& text, int col) {
+                const bool active = selected && column_ == col;
+                ui.label({x, box.y, w - 4, box.h}, text.empty() ? "-" : text, 15, active ? p.edge : ink);
+                if (active) ui.fill(x, box.bottom() - 3, w - 8, 2, p.edge);
             };
-            column(vx, kx - vx - 8, r.value, column_ == 0);
-            ui.text(kx, ty, "|", colors::kOutline);
-            column(kx + 8, vx + vw - kx - 8, r.keys, column_ == 1);
-            break;
+            column(vx, kx - vx, r.value, 0);
+            ui.fill(kx - 1, box.y + 6, 1, box.h - 12, p.line);
+            column(kx + 6, end - kx - 6, r.keys, 1);
+            return;
         }
-        default: break;
-        }
+        const auto style = r.kind == Row::Kind::Heading ? Style::Heading : r.kind == Row::Kind::Info ? Style::Fact :
+                           r.kind == Row::Kind::Slider ? Style::Slider : r.kind == Row::Kind::Toggle ? Style::Switch :
+                           r.kind == Row::Kind::Choice ? Style::Choice : Style::Action;
+        const MenuField field{style, r.label, r.value, r.restart ? "Restart" : "", r.enabled || bool(r.remove),
+                              !r.enabled && bool(r.remove), bool(r.remove), style == Style::Slider, style == Style::Switch ? float(r.on) : r.frac};
+        auto place = field.draw(ui, box, selected, down, i);
+        if (r.selectable()) table_.add(place);
     }
 
     std::deque<Row> rows_; // Page builders keep references to earlier rows while adding more.
@@ -3211,16 +2844,18 @@ private:
     int focus_ = 0;        // make_settings_screen's focus, until the first build shows it
     int expert_row_ = -1;  // General: the Expert mode switch's row
     int sel_ = -1;
-    float scroll_ = 0;
+    float pitch_ = 0;
     bool follow_sel_ = true; // keep the selection in view (keyboard / pad); off while scrolling by touch
-    int dragging_ = -1;      // slider row being dragged
-    bool focus_tabs_ = false;
     bool preview_ = false;
     bool se_tried_ = false;
     SDL_AudioDeviceID heard_device_ = 0; // the output device as of the last frame
     Gesture gesture_;
-    Press press_;
-    Layout lay_;
+    MenuTable table_;
+    MenuSections sections_;
+    MenuChoices choices_;
+    PointerInput pointer_;
+    UiRect back_{}, area_{};
+    std::string choice_label_;
     Capture capture_;    // a binding being captured (Controls)
     bool folder_picking_ = false; // a folder picker is open
     platform::FolderUse folder_use_ = platform::FolderUse::Music; // the open picker's

@@ -38,6 +38,7 @@ bool RaceScreen::build_exact_solo(App& app) {
         cfg.made_grid = field_made_grid_; // (as big as the race's: our own fields, Expert mode > Opponents)
         cfg.opponent_skills = race_opponent_skills_;
         cfg.no_rubber_band = race_no_rubber_band_;
+        cfg.opponent_tires = race_opponent_tires_;
         cfg.grid_by_power = field_grid_by_power_;
         cfg.grid_hp = app.vfs() && language_units(app.vfs()->language()).power_hp;
         cfg.grid_slots = practice_grid_;
@@ -90,7 +91,6 @@ bool RaceScreen::build_exact_solo(App& app) {
     // (0x194430 returns; the original's capture shows "P.P." until the first fastest lap).
     if (*kind == sim::exact::Conductor::FreePractice) practice_pole_car_ = kNoPoleCar, practice_ready_posted_ = false;
     track_->set_lap_source(exact_lap_source(*solo_field_)); // the exact core times the laps itself
-    if (1.0 / step_.step() != solo_field_->tick_hz()) step_ = FixedStep(solo_field_->tick_hz()); // (PAL: 50 a second)
     solo_result_done_ = false;
     LOG_INFO("Race: %s, event %s", sim::exact::conductor_name(*kind), cfg.event.c_str());
     return true;

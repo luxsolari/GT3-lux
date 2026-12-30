@@ -4,6 +4,8 @@
 // day, garage with condition, license medals and series progress.
 
 #include "app/app.h"
+#include "app/disc_text.h"
+#include "app/menu_table.h"
 #include "formats/model/wheel_spec.h"
 #include "app/screen_registry.h"
 #include "game/gt_mode_menu.h"
@@ -33,6 +35,9 @@
 namespace gt3r {
 
 namespace {
+
+// The OpenGL jitter table's four sub-pixel offsets, for four-pass accumulation anti-aliasing.
+constexpr float kJ4[4][2] = {{0.375f, 0.25f}, {0.125f, 0.75f}, {0.875f, 0.25f}, {0.625f, 0.75f}};
 
 // 3D models in the GT-mode menus: the "car_render_*" widgets (the car turning
 // slowly on a turntable) and the prize models (the wheel shop's tiles are 2D art).
@@ -109,8 +114,8 @@ public:
             if (m && player >= 0) {
                 // menu/showroom_split.fbi; player 2 mirrored.
                 const ShowroomCamera& split = showroom_camera(app, "split");
-                showroom(app, r, placed(box), *m, entry, player == 1 ? mirrored(split) : split, frame, player + 1,
-                         false, 1, env, 2);
+                showroom(app, r, placed(box), *m, entry, player == 1 ? render::mirrored(split) : split, frame,
+                         player + 1, false, 1, env, 2);
             } else if (m) {
                 const bool compulsory = page.rfind("ar/select_compulsory", 0) == 0;
                 showroom(app, r, placed(box), *m, entry, showroom_camera(app, compulsory ? "compulsory" : "single"),
@@ -216,12 +221,6 @@ private:
         if (std::optional<Bytes> f = app.vfs()->read("menu/showroom_" + kind + ".fbi")) c = render::parse_showroom_camera(*f);
         return c;
     }
-    static ShowroomCamera mirrored(const ShowroomCamera& c) { return render::mirrored(c); }
-    static render::DrawOptions showroom_options(const ShowroomCamera& cam, const render::Mat4& view,
-                                                bool mirror = false, SDL_GPUTexture* env = nullptr,
-                                                float reflect = 1) {
-        return render::showroom_options(cam, view, mirror, env, reflect);
-    }
 
     // `frame` >= 0: the menu's frame count since the car appeared (steps the intro by menu
     // frames); else real time.
@@ -318,7 +317,6 @@ private:
         // while the car fades in; not reproduced.)
         auto jittered = [&](SDL_Renderer* rr, SDL_Texture* target, int w, int h, int n, auto&& draw_pass) {
             static const float kJ2[2][2] = {{0.25f, 0.75f}, {0.75f, 0.25f}};
-            static const float kJ4[4][2] = {{0.375f, 0.25f}, {0.125f, 0.75f}, {0.875f, 0.25f}, {0.625f, 0.75f}};
             SDL_Texture*& tmp = targets_for(pass_tex_, w, h).tex;
             if (n > 1 && !tmp) tmp = SDL_CreateTexture(rr, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, w, h);
             if (!tmp) n = 1;
@@ -344,7 +342,7 @@ private:
         const int mirror_passes = passes <= 2 || fade < 0.8f ? 1 : 2;
         if (entry.rfind("buycar:", 0) != 0) // car_render_buy draws no floor mirror
         add_mirror(r, page, 0.65f * fade * std::clamp(reflect, 0.0f, 1.0f), [&](int w, int h) {
-            render::DrawOptions o = showroom_options(cam, view, true, env, reflect);
+            render::DrawOptions o = render::showroom_options(cam, view, true, env, reflect);
             o.repeated = canvas_ != nullptr;
             o.clear[0] = o.clear[1] = o.clear[2] = 0;
             o.clear[3] = 1;
@@ -357,7 +355,7 @@ private:
             });
         });
         composite(r, page, [&](SDL_Texture* tex, int w, int h) {
-            render::DrawOptions o = showroom_options(cam, view, false, env, reflect);
+            render::DrawOptions o = render::showroom_options(cam, view, false, env, reflect);
             o.repeated = canvas_ != nullptr;
             picture_options(o);
             render::View3D& v = *view_;
@@ -541,7 +539,6 @@ private:
         // accumulation-AA sub-pixel offset and, when the file's focus distance A > 1, the eye
         // on a circle of the aperture radius around the axis (depth of field); the passes are
         // averaged (pass i weighted 1 / (i + 1)).
-        static const float kJ4[4][2] = {{0.375f, 0.25f}, {0.125f, 0.75f}, {0.875f, 0.25f}, {0.625f, 0.75f}};
         static const float kJ6[6][2] = {{0.4646f, 0.4646f}, {0.1313f, 0.7979f}, {0.5353f, 0.8686f},
                                         {0.8686f, 0.5353f}, {0.7979f, 0.1313f}, {0.2020f, 0.2020f}};
         // At the screen's resolution only the depth of field needs the passes (as in showroom).
@@ -582,50 +579,58 @@ private:
     }
 
     // Turntable render, composited exactly (composite: one transmission picture).
-    void render(App& app, SDL_Renderer* r, const SDL_FRect& dst, const Loaded& m, float zoom, float pitch,
-                float yaw = -1000, float ambient = -1, float fovy = 0.8f, int lights = 0) {
+    void render(App& app, SDL_Renderer* r, const SDL_FRect& dst, const Loaded& m, float zoom, float pitch) {
         if (!view_) view_ = std::make_unique<render::View3D>(*app.gpu());
         view_used_ = frame_;
+        constexpr float fovy = 0.8f;
         render::OrbitCamera cam;
         cam.frame(m.bmin, m.bmax);
-        cam.distance *= zoom * std::tan(cam.fovy * 0.5f) / std::tan(fovy * 0.5f); // same framing, longer lens
+        cam.distance *= zoom * std::tan(cam.fovy * 0.5f) / std::tan(fovy * 0.5f); // the same framing with this lens
         cam.fovy = fovy;
         cam.pitch = pitch;
-        cam.yaw = yaw > -999 ? yaw : 0.6f + float(double(frame_clock::now_ns() / 1000000 % 18000) / 18000.0 * 6.283185307); // 1 turn / 18 s
+        cam.yaw = 0.6f + float(double(frame_clock::now_ns() / 1000000 % 18000) / 18000.0 * 6.283185307); // 1 turn / 18 s
         composite(r, dst, [&](SDL_Texture*, int w, int h) {
             render::DrawOptions o;
-            (void)lights;
             picture_options(o);
-            if (ambient >= 0) o.ambient = ambient;
             view_->draw(r, SDL_FRect{0, 0, float(w), float(h)}, cam, {{m.model.get(), {}, 0}}, o);
         });
+    }
+
+    // Draws `paint(target, w, h)` into a render target of `dst`'s size and puts the renderer's
+    // target and draw blend mode back; the target, or null when `dst` is too small for one.
+    template <class Paint>
+    SDL_Texture* paint_target(SDL_Renderer* r, const SDL_FRect& dst, Paint&& paint) {
+        int w = int(dst.w + 0.5f), h = int(dst.h + 0.5f);
+        if (w < 8 || h < 8) return nullptr;
+        Targets& t = targets_for(targets_, w, h);
+        if (!t.tex) t.tex = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, w, h);
+        if (!t.tex) return nullptr;
+        SDL_Texture* prev = SDL_GetRenderTarget(r);
+        SDL_BlendMode prev_blend = SDL_BLENDMODE_BLEND;
+        SDL_GetRenderDrawBlendMode(r, &prev_blend); // clear_picture and accumulate change it
+        SDL_SetRenderTarget(r, t.tex);
+        paint(t.tex, w, h);
+        SDL_FlushRenderer(r);
+        SDL_SetRenderTarget(r, prev);
+        SDL_SetRenderDrawBlendMode(r, prev_blend);
+        return t.tex;
     }
 
     // Draws a 3D picture once over black and adds it to the page scaled by `factor`
     // (GS ALPHA Cs x FIX + Cd).
     template <class Paint>
     void add_mirror(SDL_Renderer* r, const SDL_FRect& dst, float factor, Paint&& paint) {
-        int w = int(dst.w + 0.5f), h = int(dst.h + 0.5f);
-        if (w < 8 || h < 8 || factor <= 0) return;
-        Targets& t = targets_for(targets_, w, h);
-        if (!t.tex) t.tex = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, w, h);
-        if (!t.tex) return;
-        SDL_Texture* prev = SDL_GetRenderTarget(r);
-        SDL_BlendMode prev_blend = SDL_BLENDMODE_BLEND;
-        SDL_GetRenderDrawBlendMode(r, &prev_blend);
-        SDL_SetRenderTarget(r, t.tex);
-        paint(w, h);
-        SDL_FlushRenderer(r);
-        SDL_SetRenderTarget(r, prev);
-        SDL_SetRenderDrawBlendMode(r, prev_blend);
+        if (factor <= 0) return;
+        SDL_Texture* tex = paint_target(r, dst, [&](SDL_Texture*, int w, int h) { paint(w, h); });
+        if (!tex) return;
         static const SDL_BlendMode kAdd = SDL_ComposeCustomBlendMode(
             SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_ADD, SDL_BLENDFACTOR_ZERO,
             SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_ADD);
-        SDL_SetTextureBlendMode(t.tex, kAdd);
+        SDL_SetTextureBlendMode(tex, kAdd);
         Uint8 k = Uint8(std::clamp(factor, 0.0f, 1.0f) * 255 + 0.5f);
-        SDL_SetTextureColorMod(t.tex, k, k, k);
-        SDL_RenderTexture(r, t.tex, nullptr, &dst);
-        SDL_SetTextureColorMod(t.tex, 255, 255, 255);
+        SDL_SetTextureColorMod(tex, k, k, k);
+        SDL_RenderTexture(r, tex, nullptr, &dst);
+        SDL_SetTextureColorMod(tex, 255, 255, 255);
         SDL_FlushRenderer(r);
     }
 
@@ -636,27 +641,18 @@ private:
     // through.)
     template <class Paint>
     void composite(SDL_Renderer* r, const SDL_FRect& dst, Paint&& paint, float opacity = 1.0f) {
-        int w = int(dst.w + 0.5f), h = int(dst.h + 0.5f);
-        if (w < 8 || h < 8) return;
-        Targets& t = targets_for(targets_, w, h);
-        if (!t.tex) t.tex = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, w, h);
-        if (!t.tex) return;
-        SDL_Texture* prev = SDL_GetRenderTarget(r);
-        SDL_BlendMode prev_blend = SDL_BLENDMODE_BLEND;
-        SDL_GetRenderDrawBlendMode(r, &prev_blend); // clear_picture and accumulate change it
-        SDL_SetRenderTarget(r, t.tex);
-        clear_picture(r);
-        paint(t.tex, w, h);
-        SDL_FlushRenderer(r);
-        SDL_SetRenderTarget(r, prev);
-        SDL_SetRenderDrawBlendMode(r, prev_blend);
+        SDL_Texture* tex = paint_target(r, dst, [&](SDL_Texture* target, int w, int h) {
+            clear_picture(r);
+            paint(target, w, h);
+        });
+        if (!tex) return;
         const float o = std::clamp(opacity, 0.0f, 1.0f);
-        SDL_SetTextureBlendMode(t.tex, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
-        SDL_SetTextureColorModFloat(t.tex, o, o, o);
-        SDL_SetTextureAlphaModFloat(t.tex, o);
-        SDL_RenderTexture(r, t.tex, nullptr, &dst);
-        SDL_SetTextureColorModFloat(t.tex, 1, 1, 1);
-        SDL_SetTextureAlphaModFloat(t.tex, 1);
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+        SDL_SetTextureColorModFloat(tex, o, o, o);
+        SDL_SetTextureAlphaModFloat(tex, o);
+        SDL_RenderTexture(r, tex, nullptr, &dst);
+        SDL_SetTextureColorModFloat(tex, 1, 1, 1);
+        SDL_SetTextureAlphaModFloat(tex, 1);
         SDL_FlushRenderer(r); // the target is reused by the next model of this frame
     }
 
@@ -746,6 +742,11 @@ private:
             if (!wheel.empty() && !wheel_file) wheel_file = app.vfs()->read("wheel/" + wheel);
             else if (!opt.body_mod.wheel.empty()) wheel_file = app.vfs()->read("wheel/" + opt.body_mod.wheel);
             if (wheel_file) opt.wheel_override = *wheel_file;
+            // A fitted wheel goes on all four; else a mod car's own rear rim, when it has one.
+            if (!wheel.empty()) opt.body_mod.fit_wheel(wheel);
+            else if (opt.body_mod.own_rear_wheel() && !opt.body_mod.wheel_rear.empty())
+                if (auto rear = app.vfs()->read("wheel/" + opt.body_mod.wheel_rear))
+                    opt.body_mod.rear_rim = std::make_shared<const Bytes>(std::move(*rear));
             // A menu rim with nothing to draw: the race's (a fitted wheel's wheel/<code>, else the car's).
             if (menu_wheel || (menu_model && !wheel_file))
                 opt.stand_in_rim = [&app, model, rim = menu_wheel ? wheel : std::string()] {
@@ -783,8 +784,6 @@ private:
     }
 
 public:
-    // Before a race: the models, views and targets kept between frames (the pages load them
-    // again when drawn).
     // After each menu frame: the prize model and the 3D view no page drew for kIdleFrames (a
     // presentation that closed, a car page left), and targets unused for 8 frames. Their GPU
     // memory goes back at once instead of staying until the next race.
@@ -809,6 +808,8 @@ public:
         }
     }
 
+    // Before a race: the models, views and targets kept between frames (the pages load them
+    // again when drawn).
     void release(App& app) {
         cars_.clear();
         prize_.reset();
@@ -878,69 +879,81 @@ const bool gt_mode_hooks_installed = [] {
 
 class GtModeScreen : public Screen {
 public:
-    void update(App& app, double) override {
+    bool landscape_ui() const override { return true; }
+    bool menu_input_any_device() const override { return true; }
+    bool clickable(float x, float y) const override { return back_.contains(x, y); }
+    void cancel_contact() override { pointer_.clear(); garage_.stop(); }
+    void on_event(App&, const SDL_Event& e) override { pointer_.event(e, true); }
+    void update(App& app, double dt) override {
         if (!init_) init(app);
-        if (app.menu().pressed(PadButton::Triangle)) app.pop();
-        if (app.menu().pressed(PadButton::Down)) ++scroll_;
-        if (app.menu().pressed(PadButton::Up) && scroll_ > 0) --scroll_;
+        const auto& m = app.menu();
+        if (m.pressed(PadButton::Triangle) || m.pressed(PadButton::Circle)) return app.pop();
+        garage_.tick(dt);
+        info_.tick(dt);
+        for (const auto& a : pointer_.take()) {
+            if (a.kind == MenuAction::Kind::Back || (a.kind == MenuAction::Kind::Click && back_.contains(a.x, a.y))) return app.pop();
+            garage_.input(a);
+            info_.input(a);
+        }
+        const int step = m.vertical() + (m.pressed(PadButton::L1) ? -5 : m.pressed(PadButton::R1) ? 5 : 0);
+        if (step) garage_.jump(garage_.offset() + step * 52);
+        if (m.horizontal()) info_.page(m.horizontal());
     }
 
     void render(App&, Ui& ui) override {
-        ui.header("GT MODE", path_);
-        if (!gt_) {
-            ui.text(8, 40, error_.empty() ? "loading..." : error_, colors::kBad);
-            ui.footer("{Triangle}: back");
-            return;
-        }
+        menu_header(ui, "GT Mode save", path_, &back_);
+        const auto body = menu_body(ui);
+        const auto& p = ui.palette();
+        if (!gt_) return menu_note(ui, body, error_.empty() ? "Loading..." : error_, !error_.empty());
         const game::GameState& s = gt_->state();
-        float y = 34;
-        auto line = [&](const std::string& t, Color c = colors::kText) {
-            ui.text(8, y, t, c);
-            y += 11;
-        };
-        char b[256];
-        std::snprintf(b, sizeof b, "Credits %s Cr.   Day %u   Races %u   Wins %u   Prize money %s Cr.   Completion %s",
-                      game::format_credits(s.credits).c_str(), s.day, s.races, s.wins,
-                      game::format_credits(s.prize_money).c_str(), gt_->completion_text().c_str());
-        line(b, colors::kAccent);
-        std::string lic = "Licenses:";
-        for (int l = 0; l < game::kLicenseCount; ++l) {
-            lic += std::string(" ") + game::license_name(game::License(l)) + "[";
-            for (int t = 0; t < 8; ++t) {
-                game::Medal m = s.license_tests[size_t(l * 8 + t)].medal;
-                lic += m == game::Medal::Gold ? 'G' : m == game::Medal::Silver ? 'S' : m == game::Medal::Bronze ? 'B' : '.';
-            }
-            lic += "]";
-        }
-        line(lic);
+        const float w = std::floor(body.w * 0.38f);
+        info_.begin({body.x, body.y, w, body.h}, "Career");
+        info_.fact("Credits", game::format_credits(s.credits) + " Cr.");
+        info_.fact("Day", std::to_string(s.day));
+        info_.fact("Races", std::to_string(s.races));
+        info_.fact("Wins", std::to_string(s.wins));
+        info_.fact("Prize money", game::format_credits(s.prize_money) + " Cr.");
+        info_.fact("Completion", gt_->completion_text());
         int won = 0;
         for (const auto& [code, pos] : s.race_best) won += pos == 0;
-        std::snprintf(b, sizeof b, "Races won %d / %zu   Prize cars %u   Wheels %zu", won, gt_->data().race_codes.size(),
-                      s.prize_cars, s.wheels.size());
-        line(b);
-        y += 4;
-        std::snprintf(b, sizeof b, "Garage (%zu cars)", s.garage.size());
-        line(b, colors::kAccent);
-        for (size_t i = size_t(scroll_); i < s.garage.size() && y < Ui::kHeight - 20; ++i) {
-            const game::GarageCar& c = s.garage[i];
-            const data::Car* car = gt_->db().car(c.car);
-            float ps = gt_->power_ps(c);
-            // Columns: name, then the figures (proportional text, so not space-padded).
-            const Color col = int(i) == s.ride ? colors::kAccent : colors::kText;
-            if (int(i) == s.ride) ui.text(8, y, "*", col);
-            // (The name is game text: UTF-8 for this font.)
-            const std::string name =
-                car && !car->latin_name.empty() ? text::game_text_to_utf8(car->latin_name, nullptr) : c.car;
-            ui.text(16, y, Ui::clip(name, 216), col);
-            ui.text_right(280, y, gt_->power_text(ps, " "), col);
-            std::snprintf(b, sizeof b, "%.1f km", c.cond.odometer_m / 1000.0);
-            ui.text_right(350, y, b, col);
-            std::snprintf(b, sizeof b, "power x%.3f   sell %s Cr.%s", double(game::GtMode::engine_factor(c.cond)),
-                          game::format_credits(gt_->sell_price(c)).c_str(), c.origin.empty() ? "" : "  (prize)");
-            ui.text(364, y, b, col);
-            y += 11;
+        info_.fact("Races won", std::to_string(won) + " / " + std::to_string(gt_->data().race_codes.size()));
+        info_.fact("Prize cars", std::to_string(s.prize_cars));
+        info_.fact("Wheels", std::to_string(s.wheels.size()));
+        for (int l = 0; l < game::kLicenseCount; ++l) {
+            std::string marks;
+            for (int t = 0; t < 8; ++t) {
+                const auto m = s.license_tests[size_t(l * 8 + t)].medal;
+                marks += m == game::Medal::Gold ? 'G' : m == game::Medal::Silver ? 'S' : m == game::Medal::Bronze ? 'B' : '-';
+            }
+            info_.fact(game::license_name(game::License(l)), marks);
         }
-        ui.footer("{Up/Down}: scroll   {Triangle}: back   (play GT mode in the 'gt3menu' screen)");
+        info_.draw(ui);
+        const UiRect top{body.x + w + 4, body.y, body.w - w - 4, 35};
+        ui.fill(top.x, top.y, top.w, top.h, p.chrome);
+        ui.label(inset(top, 12), "Garage   /   " + std::to_string(s.garage.size()), 18, p.ink, 0, FontFace::Title);
+        const UiRect pane{top.x, top.bottom(), top.w, body.h - top.h};
+        garage_.layout(pane, 52 * float(s.garage.size()), 52);
+        ui.fill(pane.x, pane.y, pane.w, pane.h, p.paper);
+        if (s.garage.empty()) ui.label(inset(pane, 14), "No cars in this save", 16, p.faint);
+        menu_footer(ui, "{Up/Down} Garage   {Left/Right} Career   {Triangle} Back");
+        MenuClip clip(ui, pane);
+        for (int i = garage_.first(); i < std::min(int(s.garage.size()), garage_.end()); ++i) {
+            const auto& c = s.garage[size_t(i)];
+            const auto* car = gt_->db().car(c.car);
+            const auto r = garage_.row(i);
+            const bool active = i == s.ride;
+            if (active) ui.fill(r.x, r.y, 4, r.h, p.primary);
+            const std::string name = car && !car->latin_name.empty() ? text::game_text_for_ui(car->latin_name, &jis_) : c.car;
+            ui.label({r.x + 12, r.y, r.w - 109, 27}, name, 16, active ? p.key : p.text);
+            ui.label({r.right() - 100, r.y, 86, 27}, gt_->power_text(gt_->power_ps(c), " "), 16, p.text, 1);
+            char info[160];
+            std::snprintf(info, sizeof(info), "%.1f km    Power x%.3f    Sell %s Cr.%s", c.cond.odometer_m / 1000.0,
+                          double(game::GtMode::engine_factor(c.cond)), game::format_credits(gt_->sell_price(c)).c_str(),
+                          c.origin.empty() ? "" : "    Prize");
+            ui.label({r.x + 12, r.y + 24, r.w - 24, 24}, info, 14, p.faint);
+            ui.fill(r.x, r.bottom() - 1, r.w, 1, p.line);
+        }
+        garage_.draw(ui, true);
     }
 
 private:
@@ -957,6 +970,7 @@ private:
         }
         gt_ = std::make_unique<game::GtMode>(data);
         game::ensure_gt_mode_session(menu::flow::vfs_reader(*app.vfs())); // this disc's region's saves
+        jis_ = disc_characters(*app.vfs());
         path_ = game::current_save_path();
         std::string err;
         if (auto st = game::read_save(path_, &err)) gt_->state() = std::move(*st);
@@ -966,7 +980,11 @@ private:
     bool init_ = false;
     std::unique_ptr<game::GtMode> gt_;
     std::string path_, error_;
-    int scroll_ = 0;
+    UiRect back_{};
+    PointerInput pointer_;
+    MenuScroll garage_;
+    MenuInfo info_;
+    text::JisTable jis_;
 };
 
 } // namespace

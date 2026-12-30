@@ -80,7 +80,6 @@ struct CinemaFluidWheel {
     float surface_kind = 0.0f; // 0 wet, 1 snow, 2 dirt, 3 dry (smoke)
     float side_sign = 1.0f;    // -1 left, 1 right
     float is_rear = 1.0f;      // 0 front, 1 rear
-    float road_light = 1.0f;
     float slip_angle = 0.0f;
     int car_slot = 0; // its car in CinemaFluidFrame::cars (whose box does not push the wheel's spray aside)
 };
@@ -168,6 +167,7 @@ struct CinemaOptions {
     // This frame's spray input (tier4), not owned.
     const CinemaFluidFrame* fluid = nullptr;
 
+    bool operator==(const CinemaOptions&) const = default;
     bool any() const { return tier1 || tier2 || tier3 || tier4; }
     bool needs_aux() const { return (tier2 && (gtao || motion_blur || bokeh_dof)) || tier3 || (tier4 && volumetric_spray); }
 };
@@ -191,6 +191,7 @@ struct CinemaPipelines {
     SDL_GPUShader* fs_shadow_ = nullptr;
     SDL_GPUShader* fs_shadow_eval_ = nullptr;
     SDL_GPUShader* fs_lighting_ = nullptr;
+    SDL_GPUShader* fs_lighting_nort_ = nullptr; // (for frames without ray tracing)
     SDL_GPUShader* fs_ssgi_ = nullptr;
     SDL_GPUShader* fs_gtao_ = nullptr;
     SDL_GPUShader* fs_veil_ = nullptr;
@@ -220,6 +221,7 @@ struct CinemaPipelines {
     SDL_GPUGraphicsPipeline* pipe_csm_none_ = nullptr;
     SDL_GPUGraphicsPipeline* pipe_shadow_eval_ = nullptr;
     SDL_GPUGraphicsPipeline* pipe_lighting_ = nullptr;
+    SDL_GPUGraphicsPipeline* pipe_lighting_nort_ = nullptr;
     SDL_GPUGraphicsPipeline* pipe_ssgi_ = nullptr;
     SDL_GPUGraphicsPipeline* pipe_gtao_ = nullptr;
     SDL_GPUGraphicsPipeline* pipe_veil_ = nullptr;
@@ -236,10 +238,6 @@ struct CinemaPipelines {
     SDL_GPUComputePipeline* pipe_part_step_ = nullptr;
     SDL_GPUComputePipeline* pipe_autoexp_ = nullptr;
     SDL_GPUComputePipeline* pipe_light_cull_ = nullptr;
-    SDL_GPUComputePipeline* pipe_rt_shadow_ = nullptr;
-    SDL_GPUComputePipeline* pipe_rt_reflect_ = nullptr;
-    SDL_GPUComputePipeline* pipe_rt_gi_ = nullptr;
-    SDL_GPUComputePipeline* pipe_rt_temporal_ = nullptr;
     SDL_GPUGraphicsPipeline* pipe_half_prep_ = nullptr;
     SDL_GPUGraphicsPipeline* pipe_half_hdr_ = nullptr;
     SDL_GPUGraphicsPipeline* pipe_bilat_ao_ = nullptr;
@@ -255,6 +253,21 @@ struct CinemaPipelines {
     SDL_GPUGraphicsPipeline* pipe_composite_ = nullptr;
     SDL_GPUTextureFormat hdr_rgb_fmt_ = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT; // the HDR targets' (R11G11B10F where it renders)
     SDL_GPUTextureFormat dn_fmt_ = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;      // the normal/depth target's
+};
+
+// The ray tracing's compute pipelines, one set for the device like the passes' own. GpuContext::prepare_cinema builds them
+// on the same thread when ray tracing is chosen (on a Mac, Metal compiles them for seconds the first time).
+struct CinemaRtPipelines {
+    static SDL_GPUComputePipeline* make(SDL_GPUDevice* dev, int index); // 0 to 3, in the order below
+
+    // false (and nothing kept) when one fails, or `stop` is set meanwhile.
+    bool build(SDL_GPUDevice* dev, const std::atomic<bool>& stop, SDL_GPUComputePipeline* (*make_one)(SDL_GPUDevice*, int));
+    void release(SDL_GPUDevice* dev);
+
+    SDL_GPUComputePipeline* pipe_rt_shadow_ = nullptr;
+    SDL_GPUComputePipeline* pipe_rt_reflect_ = nullptr;
+    SDL_GPUComputePipeline* pipe_rt_gi_ = nullptr;
+    SDL_GPUComputePipeline* pipe_rt_temporal_ = nullptr;
 };
 
 // Bindings for the optional passes. Follow View3D's decision for the whole view, including the
@@ -291,8 +304,8 @@ struct CinemaTargets {
     }
 };
 
-// The shaders and pipelines (the base) are copies of GpuContext::cinema_pipelines(), not owned.
-class CinemaPass : private CinemaPipelines {
+// The shaders and pipelines (the bases) are copies of GpuContext::cinema_pipelines() and cinema_rt_pipelines(), not owned.
+class CinemaPass : private CinemaPipelines, private CinemaRtPipelines {
 public:
     explicit CinemaPass(GpuContext& ctx);
     ~CinemaPass();
@@ -301,10 +314,11 @@ public:
 
     // Runs the tiers `opt.cinema` turns on over `src_color` (the picture pw x ph in a cap_w x cap_h target) and writes
     // the tone-mapped result to `dst_color` (pw x ph). `src_is_hdr`: View3D left out its grade (tier3), whose exposure
-    // the tone mapping then applies.
-    void encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* src_color, SDL_GPUTexture* dst_color, bool src_is_hdr,
-                int pw, int ph, int cap_w, int cap_h, const Mat4& view, const Mat4& proj, const Vec3& eye,
-                std::span<const DrawItem> items, const DrawOptions& opt, bool cycle);
+    // the tone mapping then applies. Returns the full-size depth written by this call, or null
+    // when the auxiliary pass did not run. Owned by CinemaPass until the next encode.
+    SDL_GPUTexture* encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* src_color, SDL_GPUTexture* dst_color, bool src_is_hdr,
+                           int pw, int ph, int cap_w, int cap_h, const Mat4& view, const Mat4& proj, const Vec3& eye,
+                           std::span<const DrawItem> items, const DrawOptions& opt, bool cycle);
 
     void reset_history() {
         has_prev_ = false;
@@ -317,11 +331,14 @@ private:
     bool ensure_pipelines();
     bool ensure_targets(int pw, int ph, bool need_aux, bool need_csm, bool need_ao, bool need_dof, bool need_mblur,
                         bool need_tier3, bool need_fluid, bool need_bloom, int rt_mode);
+    // The spray's grid and particles, made on the first frame with it on (false: the device could not make them, and
+    // this view draws without the spray).
+    bool ensure_spray();
+    void release_spray();
     void release_rt_targets();
-    // The ray tracing pipelines, this view's own, made the first time it traces (false: the device cannot make them,
-    // and the view draws without ray tracing from then on).
+    // Asks for the ray tracing pipelines and takes them once they are built. false: the device cannot make them, and
+    // the view draws without ray tracing.
     bool ensure_rt_pipelines();
-    void release_rt_pipelines();
     void release_targets();
     void release_pipelines();
 
@@ -377,7 +394,7 @@ private:
     SDL_GPUTexture* spray_accum_ = nullptr;   // the mist's weighted colors (RGBA16F), at most 720 rows high
     SDL_GPUTexture* spray_reveal_ = nullptr;  // the mist's transmittance (RGBA8), the product of (1 - alpha)
     int spray_w_ = 0, spray_h_ = 0;
-    float spray_time_ = 0.0f;
+    bool spray_failed_ = false;
 
     // The cars' shadow maps (D32_FLOAT), around the followed car, and the half-resolution shadow picture they give,
     // blurred bilaterally:
@@ -391,7 +408,7 @@ private:
     SDL_GPUTexture* sh_blur_ = nullptr; // half-res RGBA8, blurred across and down
 
     // Per-resolution render targets
-    SDL_GPUTexture* aux_dn_ = nullptr;    // dn_fmt_: view_normal.xyz + linear_depth
+    SDL_GPUTexture* aux_dn_ = nullptr;    // dn_fmt_: view_normal.xyz (* 0.5 + 0.5), w 1 (depth: aux_depth_)
     SDL_GPUTexture* aux_vm_ = nullptr;    // RGBA16F: velocity.xy + roughness + mat_class
     SDL_GPUTexture* aux_alb_ = nullptr;   // RGBA8: surface albedo + metallic/road mask
     SDL_GPUTexture* aux_depth_ = nullptr;  // D32F, one sample per pixel, reversed Z
@@ -401,7 +418,7 @@ private:
     SDL_GPUTexture* half_hdr_ = nullptr;   // half-res: the HDR picture averaged over 2x2 (SSGI's input)
     SDL_GPUTexture* light_mask_ = nullptr; // RG32_UINT, one per 32x32 pixels: the lights that reach the tile (bits)
     SDL_GPUTexture* hdr_a_ = nullptr;      // full-res linear HDR (hdr_rgb_fmt_), ping-pong
-    SDL_GPUTexture* hdr_b_ = nullptr;      // full-res linear HDR (hdr_rgb_fmt_), ping-pong
+    SDL_GPUTexture* hdr_b_ = nullptr;      // the same, what the motion blur writes to (made with its first frame)
 
     SDL_GPUTexture* ao_raw_ = nullptr;  // half-res RGBA8
     SDL_GPUTexture* ao_tmp_ = nullptr;  // half-res RGBA8
@@ -429,8 +446,7 @@ private:
     // Ray tracing scene and lazy targets (allocated only when rt_mode > 0).
     std::unique_ptr<RtScene> rt_scene_;
     int last_rt_mode_ = 0;
-    bool rt_was_active_ = false; // the last frame traced (rt_scene_ ready); until then the shadow maps draw
-    bool rt_pipelines_failed_ = false;
+    bool rt_was_active_ = false; // the last frame traced (rt_scene_ and the pipelines ready); until then the shadow maps draw
     int rt_w_ = 0, rt_h_ = 0;
     int rt_gi_w_ = 0, rt_gi_h_ = 0;
     uint32_t rt_frame_ = 0;

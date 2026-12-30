@@ -9,7 +9,7 @@ touching the disc image.
 
 On the **Mods** screen:
 
-- **Install from .zip** (Start) picks a .zip with the system's file picker and
+- **Install ZIP** (Start) picks a .zip with the system's file picker and
   installs every mod in it. On a computer you can also drop the .zip onto the
   window while the Mods screen is open.
 - **Open folder** (Select) shows the mods folder in the file manager. On
@@ -47,6 +47,221 @@ What a .zip may hold:
   A name marked UTF-8 that is not is refused.
 
 To share a mod, zip its folder (`my_mod/` with its `mod.ini` inside).
+
+## Lua overlays
+
+In **Mods**, select the mod and open **Settings**. Turn on the feature you want, such as
+**Show during races** for TV Timing. Choose **Save changes**. Installation alone leaves it off. Only turn on code
+from authors you trust. The [overlay guide](OVERLAYS.md) covers the settings, race data,
+offline cameras and results, and examples. Online, the host's **Race display mods** rule defaults to **Off**.
+Choose **Player only** for instruments and lap timing or **Full** to allow radar, standings and race events as well.
+
+## Installed mod settings
+
+Select a mod in **Mods** and choose **Settings** below its details.
+With a compatible mod highlighted, **L2** (keyboard **Z**) opens the same editor
+directly. This works offline for local ZIPs, copied folders and RecompLauncher
+installs. It does not require a GameBanana listing or change launcher records.
+
+Status and script approval apply to this disc. Priority and mod options apply to all discs in
+this profile. Use left/right to adjust the selected value. Open a dropdown
+to choose one option. Switches are independent. Tap or drag a slider, use
+minus and plus, or select the number to enter an exact value.
+
+Gold values with dots differ from the defaults, even after saving. Highlight
+a setting and press **L2** (keyboard **Z**) to restore just that value.
+For pointer input, use **Default** on the number keyboard, **Reset to default**
+in the dropdown, or flip the switch back.
+
+**Reset all to defaults** (Square or **S**) asks for confirmation with **Cancel**
+selected. Cancel or Back keeps your edits. Confirming resets priority and all
+options for this mod in the draft. Status and script approval stay as selected. **Save changes**
+(Start) applies the draft. **Cancel** in the editor discards it. Both return
+to the previous page. The game writes priority and option values to the mod's
+`mod.ini`. An external installer may replace this file.
+
+GameBanana updates keep your adjustments and refresh the defaults from the new
+package. For priority and legacy shader parameters, the game remembers the
+values in the current `mod.ini` before your first edit. An external change to
+that file starts a new baseline. Earlier values cannot be recovered this way.
+
+## Author-defined settings
+
+Any mod can declare controls in `mod.ini`. A setting takes effect when a
+content rule, shader, Lua script or native loader uses it. For a working shader example,
+see [Film Finish](../examples/mods/film_finish). Install its whole folder to try it.
+
+```ini
+[settings.badges]
+type = toggle
+label = Door badges
+description = Show sponsor badges on the doors.
+default = on
+
+[settings.style]
+type = choice
+label = Paint style
+options = Classic, Modern, Race
+default = Classic
+
+[settings.glow]
+type = slider
+label = Glow intensity
+min = 0
+max = 1
+step = 0.05
+default = 0.65
+shader = glowAmount
+
+[settings.requires]
+files/graphics/badges.bin = badges:on
+cars/classic.ini = style:Classic
+cars/modern.ini = style:Modern
+cars/race.ini = style:Race
+```
+
+- Use a stable section ID after `settings.` with 1–48 letters (A–Z, a–z),
+  digits, hyphens or underscores. Reserve `requires` for content rules. Each mod can have up to 32 settings. Give each a
+  `type` and a `default`. Optional `label` and `description` allow 80 and
+  320 UTF-8 bytes respectively. Keep them on one line. Semicolons and hash
+  signs start comments.
+- A `toggle` takes `on` or `off`. A `choice` selects one of 2–16 distinct,
+  comma-separated names, each up to 48 bytes. Keep names stable across releases.
+  The menu reserves `Reset to default`. Use independent toggles for options
+  that can be combined.
+- A `slider` needs a minimum, maximum and positive step. Use a step of at
+  least 0.000001 that divides the range into 1–10,000 equal intervals.
+  The default must fall on a step. Numeric limits are −1 billion to 1 billion.
+- Omit `value` when publishing. The game writes it into the setting's section
+  on edit. It leaves the declared default intact. In-game updates carry forward
+  nondefault values by ID when the type and value are still valid. An incompatible
+  update stops before replacement. Reset that setting and save, or back up the
+  mod before replacing it yourself.
+- Optional `[settings.requires]` rules match exact, case-sensitive paths from
+  the mod root with forward slashes. The example paths are illustrative.
+  Each listed file loads only when its setting matches the stated value.
+  Multiple rules for a path must all match. Rules filter files already supported
+  by the game under `files/`, `cars/`, `makers/`, `courses/`, `events/`,
+  `liveries/`, `wheels/`, `textures/`, `replacements/` or `shaders/`.
+  They cannot open new paths or run commands. Restart the game if the content
+  was already loaded.
+- An optional `shader` names a parameter for the mod's shader passes. Switches
+  supply 0 or 1, choices supply their zero-based index and sliders supply their
+  number. Keep the option order aligned with the shader. The limit of 16
+  parameters includes existing `[shader.parameters]` entries. Use unique names.
+  Existing shader packages can keep their parameters, values and comments.
+- The earlier `[setting.id]` spelling remains readable. Declare each ID only
+  once. Use `[settings.id]` in new packages. An omitted toggle default means
+  off and an omitted slider step means 1.
+
+### Reading settings in Lua
+
+An approved script receives its own table named `settings`. Toggles are Lua
+booleans, sliders are numbers (integers for whole values) and choices are
+strings containing the selected name. Use the stable key, even if the label
+changes. For the declarations above, the script reads three values.
+
+```lua
+local show_badges = settings.badges
+local race_paint = settings.style == "Race"
+local glow = settings.glow
+```
+
+Use `settings["show-rpm"]` for a key containing a hyphen. Writing to the
+table changes only that script's copy. Save through Mod settings to change
+the profile. The game reloads the overlay when its settings change.
+Priority, raw shader parameters, approval and other mods' values stay private.
+An option with a `shader` binding can feed both Lua and the shader.
+See [Shift Gauge](../examples/mods/shift_gauge) and the
+[Lua overlay guide](../docs/OVERLAYS.md).
+
+## GameBanana mods
+
+Open **Mods → Browse Mods** (R2, or **Mod tools** on small screens) to load the
+[GT3 Revisited catalog](https://gamebanana.com/games/26834). The game makes no
+GameBanana requests at startup. The catalog excludes rated content. Use **Sort**
+for popular, new or recently updated submissions.
+
+Select a category on the left to filter the cards. A parent category includes
+its subcategories. The numbers count visible mods before search. A zero means
+the category is available for new submissions. **Refresh** loads the latest
+categories and mods for this game. If the category list is unavailable, you
+can still browse categories found in the mod listings.
+
+Use the search field or press Square to search the current category by title
+or author. **Clear** removes the search. With a controller, press Left from the
+first column for categories and Right to enter the results. Use L1 and R1 to
+change pages or select **Previous** and **Next**. Select a card for screenshots,
+files, credits and notes. Press Right to scroll the description and Left to
+return to the files, or swipe either pane.
+
+Pick the ZIP for your disc and game version. **Download & review** checks the
+current scan, downloads to temporary storage and previews the destination under
+`mods/`. Review the folders before confirming. Back cancels the operation.
+Pending scans, unsupported formats and unsafe archives cannot be installed here.
+**Open on GameBanana** opens the author's submission in your usual browser.
+A clean scan cannot guarantee that a mod will work. Back up saves before testing.
+
+After installation, select **Mod settings** on the submission. For a single
+mod, you can also use **Settings** on the card or press **L2** (keyboard **Z**).
+For a bundle, open the submission and choose a folder. Opening settings keeps
+the current status. **R2** (keyboard **C**) on the card or settings row switches
+the mod on or off immediately. For a standalone Lua mod, R2 opens settings
+so you can review its permissions. A pack's status switch never grants script access.
+
+This opens the [installed mod editor](#installed-mod-settings). The browser
+also checks that the installation still matches its record. Manage external
+or edited folders in **Mods**.
+
+Return to **Mods** to reorder or remove a mod. ZIP import
+and local management work offline. To look for newer files, choose **Check for
+updates**, open the submission and review the new file. Check its description
+before changing variants. The game keeps the existing folder for single-mod
+updates, preserving per-disc preferences, priority and compatible mod settings.
+If the contents changed locally or an update changes the package layout, back up
+your edits and resolve the conflict before reinstalling.
+
+Authors can expose numeric shader controls with `[shader.parameters]` in
+`mod.ini`. An inline comment after a semicolon explains the selected value.
+For example, `strength = 0.5  ; 0 for no effect, 1 for full strength`.
+The game reads up to 16 parameters. The browser does not run setup scripts.
+
+### Using RecompLauncher
+
+RecompLauncher uses its folder loader and the same `{data}/mods` directory as
+the game in the selected profile. The launcher sets `RECOMPLAUNCHER_DATA`.
+With `RECOMPLAUNCHER=1` the launcher manages game updates and Browse Mods remains
+available. Standalone profiles use the regular game data folder. Developer data
+directory overrides take precedence, so clear them when testing launcher profiles.
+
+Use one installer per submission. The game records its installs separately in
+`gamebanana/26834/<submission>.json` under the profile. It checks recorded
+folders against disk before updating. A launcher install can have the submission
+title and a suffix such as `(2)` instead of the ZIP name. A matching title is a
+possible conflict, never proof of ownership. Reopen Mods after external changes.
+Update or remove external copies in the installer that created them. The game
+doesn't change launcher records. RecompLauncher can create a second copy after
+an in-game install. Disable duplicates, back up edits and remove the extra copy
+through its original installer before switching.
+
+### Publishing a compatible ZIP
+
+Publish a **Mod** under [GT3 Revisited (game 26834)](https://gamebanana.com/games/26834).
+Choose a category, credit contributors and include screenshots, tested discs,
+requirements and a version. Keep the submission and folder stable across
+releases. Add release notes, describe each alternative file and wait for
+GameBanana's file analysis and antivirus scan to finish. Test each title separately
+before offering a shader for another game.
+
+For both installers use one top-level folder, for example
+`my_effect/mod.ini` and `my_effect/shaders/effect.glsl`. Keep the readme inside
+that folder. The launcher can strip one enclosing directory. The in-game importer
+also accepts supported manifestless layouts, and may derive the folder from the
+ZIP basename. Keep that basename stable. Use a separate ZIP per variant. Avoid
+executables, native plug-ins, links, absolute paths and external folder references.
+The browser limits downloads to 512 MiB, expanded contents to 2 GiB and archives
+to 30,000 entries. Very large individual files or extreme compression can also
+prevent installation.
 
 ## Layout
 
@@ -164,7 +379,7 @@ higher `priority` wins.
   file (`cars/day/am0006/`, `menu/US/gt_mode3.pmb/`...). It takes a minute or two and about
   400 MB. `textures.txt` there lists every key with each file and texture that uses it, so a
   texture shared by several files (saved under the first) can be found from the others.
-- The **Asset browser** (Developer options) shows each texture's key, whether it animates, and
+- The **Asset browser** (Developer tools) shows each texture's key, whether it animates, and
   the mod replacing it; **Square** saves the open file's textures into the same folder.
 - `gt3tool tex-dump <iso> <outdir> [prefix]` saves them from the command line;
   `gt3tool tex-keys <iso> <vol-path>` lists a file's keys (`anim` after the animated ones).
@@ -282,6 +497,9 @@ these before it:
 | `gt_input(uv)` | the picture the pass before drew (for the first pass: the game's), filtered, `uv` 0..1 |
 | `gt_scene(uv)` | the game's own picture, before any pass |
 | `gt_input_texel(ivec2)`, `gt_scene_texel(ivec2)` | one pixel of those, unfiltered (clamped to the edges) |
+| `gt_depth(uv)` | `float`, linear depth along the camera's forward axis in scene units (metres in a race) |
+| `gt_depth_raw(uv)` | `float`, reversed Z from 1 at the near plane to 0 at the far plane or where nothing wrote depth |
+| `gt_has_depth` | `bool`, true when the chain has a depth texture for this view |
 | `gt_resolution` | `vec2`: the picture's size in pixels |
 | `gt_texel_size` | `vec2`: 1 / `gt_resolution` |
 | `gt_time` | `float`: seconds since the passes were loaded |
@@ -301,8 +519,37 @@ void main() {
 }
 ```
 
-The full examples (`vivid_look` with one pass, `soft_glow` with two) are in
-`examples/mods/`.
+See [Vivid look](../examples/mods/vivid_look), [Soft glow](../examples/mods/soft_glow)
+(two passes) and [Distance fog](../examples/mods/distance_fog) for complete examples.
+
+### Scene depth
+
+Call either depth helper to request depth automatically. There is no setting in
+`mod.ini`. Both use the same top-left UVs as `gt_scene` and read the nearest pixel,
+clamped to the picture. For example, to fade distant scenery into fog while leaving
+the sky alone, use
+
+```glsl
+void main() {
+    gt_out = gt_input(gt_uv);
+    if (!gt_has_depth || gt_depth_raw(gt_uv) == 0.0) return;
+    float fog = smoothstep(40.0, 240.0, gt_depth(gt_uv));
+    gt_out.rgb = mix(gt_out.rgb, vec3(0.75, 0.80, 0.85), fog * 0.55);
+}
+```
+
+All passes share the original view's depth. Earlier mods, overlays and effects
+such as motion blur can change the colour without changing depth. Transparent
+surfaces that skip depth writes leave the depth of whatever is behind them.
+If depth is unavailable, `gt_has_depth` is false and `gt_depth_raw` returns 0.
+
+The game checks for depth reads at compile time. A read inside a runtime branch
+still requests depth. Checking `gt_has_depth` alone costs no depth pass. With MSAA,
+depth can cost one extra draw of the scene per view when the built-in effects
+haven't already produced it. At edges, that single depth sample may cover a
+different surface from some of the colour samples.
+
+### Running shader mods
 
 - The passes go over each 3D view: the race, its mirror, the replays and the 3D
   menus, including the cars in the garage and showrooms. You can preview a
@@ -322,7 +569,7 @@ The full examples (`vivid_look` with one pass, `soft_glow` with two) are in
 
 ## Exporting models
 
-The **Car viewer** and **Course viewer** (Developer options) save the model shown as binary
+The **Car viewer** and **Course viewer** (Developer tools) save the model shown as binary
 glTF with **R2** (C on the keyboard): `exports/cars/<model>.glb` or
 `exports/courses/<course>.glb` in the user data folder, at the level of detail shown (all
 levels: one node per level). Blender (File > Import > glTF 2.0) and most 3D programs open it.
@@ -432,8 +679,8 @@ new names), the course's lower-detail texture sets, and the color animations' pa
 
 A car from one of your discs can be exported whole, as a mod your other discs load: a Gran
 Turismo Concept car in Gran Turismo 3, or a car one GT3 release has and another lacks. On the
-**Car database** screen, **Export car** above the car's tabs (**Start**) exports the chosen car,
-and **Export all** above the list (**R2**) every car on the disc. From the command line:
+**Car database** screen, open **Export**. Choose **Export car** (Start) for the selected car,
+or **Export all disc cars** (R2) for every disc car, even with a search active. From the command line:
 
 ```bash
 gt3tool car-export concept.iso r35_gtr_tmv_01 mods/
@@ -730,14 +977,34 @@ A car can bring a body of its own instead, as a binary glTF file:
 ```ini
 [model]
 file = models/my_car.glb       ; relative to the mod folder
-wheel = ozw004_b               ; optional: a rim from the disc (gt3r --browse wheel/) or a mod wheel's label
-tire = models/tire.png         ; optional: the tires' own picture (see "The tires' picture")
+wheel = ozw004_b               ; optional: a rim from the disc (gt3r --browse wheel/) or a mod wheel's label (also wheel_front, wheel_rear)
+tire = models/tire.png         ; optional: the tires' own picture (see "The tires' picture"; also tire_front, tire_rear)
 lower_mm = 10                  ; optional: move the body down (negative = up) to fine-tune ride height
 
 [paints]                       ; in menu order; applied to the paint materials (pictures: "Liveries")
 Pearl White = #E9E9E6
 Ultra Red = #9B1B22
 ```
+
+`wheel` puts one rim on all four wheels. A car whose axles wear different rims
+(a Formula 1 car's narrow front and wide rear rims) gives each axle its own:
+
+```ini
+[model]
+wheel_front = my_front_rim     ; the front wheels
+wheel_rear = my_rear_rim       ; the rear wheels
+```
+
+Either one takes the place of `wheel` on its axle only; an axle with neither
+keeps the donor's rim. Each rim is sized to its own axle's tires (`[tires]
+front` and `rear`). A wheel bought at the wheel shop goes on all four wheels,
+as on any car. A rear rim the game cannot read leaves the donor's rim on the rear
+wheels, and the log says so.
+
+Online, a fitted wheel goes on all four wheels. Otherwise the car offers
+both mod rims, front first. One prompt lists the rims you lack and their
+combined download size. You can skip them and keep the rims available
+locally. Older games that support only one download see the first offer.
 
 GT3 keeps two kinds of model for each car: the menus' (dealers, garage, arcade
 car select) with an empty cockpit, and the races' with the driver in, one for
@@ -970,9 +1237,34 @@ load the car it will use the updated picture.
   and showroom wheels in races. It takes the place of a texture pack's picture
   for the donor's tire.
 
+Each axle can wear a picture of its own, so the front and rear tires can have
+different treads (a 1998 Formula 1 car's three grooves in front and four at
+the rear, slicks on one axle, a wet-weather block pattern...):
+
+```ini
+[model]
+tire_front = models/tire_front.png ; the front tires
+tire_rear = models/tire_rear.png   ; the rear tires
+```
+
+`tire` still covers both axles; `tire_front` or `tire_rear` takes its place on
+that axle only, so a car can give `tire` and one of the two. Each picture
+follows the layout above. The tread is painted, not modelled: every tire keeps
+the donor's round shape, sized from `[tires]`, whatever its picture shows.
+
 A picture the game cannot draw (missing, not a PNG, too large) leaves the
-donor's tires; the Mods screen says so under the car, and so does the log.
-Online, the picture goes with the car to players who download it.
+donor's tires (for `tire_front` or `tire_rear`: that axle on `tire`'s picture
+when the car gives one, else on the donor's); the Mods screen says so under the
+car, and so does the log. With both `tire_front` and `tire_rear` given, `tire`
+covers no axle: the game neither reads nor shares it.
+
+Online, the pictures go with the car to players who download it. A car whose
+tire picture the game cannot draw, or which names one file twice in different
+capitals (`Tire.png` and `tire.png`, also with a dealer picture or body), keeps
+its fallback on your own copy but is not shared: the lobby says which picture
+and why, and the other players see a substitute car. Games older than
+`tire_front` and `tire_rear` refuse a car that uses either, and their players
+also see a substitute car.
 
 ## Adding wheels
 
@@ -1004,7 +1296,8 @@ picture = pictures/mesh_racer.png ; its 52 x 52 tile in the shop and the garage
   ```
 
 - **For sale:** `for_sale = no` keeps a wheel out of the shop, for a mod car
-  that wears it (`[model] wheel = mesh_racer` in the car's file). Such a wheel
+  that wears it (`[model] wheel = mesh_racer` in the car's file, or
+  `wheel_front` / `wheel_rear` for one axle). Such a wheel
   needs no brand.
 - **Price:** every wheel costs what the disc's do (500 Cr).
 
@@ -1066,6 +1359,26 @@ In races a mod rim spins sharp, or close up with "Showroom wheels in races" on,
 blurred by turned copies of itself (the disc's race rims blur by turning their
 one round picture, which a model's textures are not).
 
+A glTF race rim can have a turning rim of its own, drawn in its place once the
+wheel turns fast (from the same speed at which the disc's rims on the other
+cars switch to their spinning picture), on every car, yours included (in the
+main view; the mirrors show the race rim):
+
+```ini
+[wheel]
+race = models/rim_race.glb
+race_blur = models/rim_race_blur.glb ; relative to the mod folder
+```
+
+Make it as the race rim (the same unit size, axle and outer face), with its
+spokes smeared round the wheel as a fast-turning rim looks: for example the
+race rim with its spokes replaced by a see-through disc of their blurred
+colours. A `[shape]` does not reshape it. It is drawn in races only, not close
+up with "Showroom wheels in races" on (the turned copies blur that rim), and
+not when the race rim is one of the disc's (`disc:`): those turn their own
+spinning picture. Gran Turismo 4 Revisited reads the same key. A turning rim
+the game cannot read leaves the race rim turning as it is (the log says so).
+
 ### Reshaping a rim
 
 A wheel can reshape its rim, its own model's or one of the disc's, with three
@@ -1104,7 +1417,7 @@ range...).
 ### Selling a car's stock wheels
 
 Every car comes on rims of its own, which the wheel shop does not sell. On
-the **Car database** screen, **Export wheels to shop** above the car's tabs
+the **Car database** screen, **Export** → **Export wheels to shop**
 (**Select**) puts the chosen car's stock wheels into the wheel shop of that
 disc; the button then reads **Remove wheels from shop**. The car's
 specifications show whether its stock wheels are at the shop. Cars without
@@ -1141,8 +1454,8 @@ disc's (`disc:`) shows a picture of that rim as its tile.
 
 ## Adding courses
 
-`courses/<label>.ini` lists a course of your own next to the disc's, in the custom race and the
-Event creator:
+`courses/<label>.ini` lists a course of your own next to the disc's in custom races, the
+Event creator and Online battle.
 
 ```ini
 [course]
@@ -1161,8 +1474,22 @@ The course itself is a course file ([formats/course.md](formats/course.md)) at
 would: a course whose file is missing, or whose road, AI lines, driver sets or scenery do not read,
 is left out, and the reason is in the mod's errors. A label the disc already has is refused (put a
 replacement for a disc course in `files/` alone), and so is one starting `L_` (the license
-sections' labels, which the course lists leave out). Online battle does not offer these courses: the
-other players may not have them.
+sections' labels, which the course lists leave out).
+
+In **Online battle**, choose a mod course to offer it to the other players. Anyone missing it
+chooses **Download** or **Leave lobby**. The game checks the installed course before the race.
+If two different courses share a label, disable the conflicting mod before rejoining.
+
+For a shareable course, use a unique label of up to 44 letters, digits, underscores or hyphens.
+Keep your course definition, pictures and custom parts together in one mod. Refer to courses on
+the disc by label so each player reads those parts locally. The package includes only this
+course's recipe and the inputs it uses from your mod. The host builds course files from any
+`.glb` inputs first. The mod car rule has no effect on courses.
+
+The finished package can be up to **128 MiB** for a direct download. Keep it within
+**32 MiB** for guests using the relay. Those guests can still race on a larger course
+if they install the same mod before joining. The same download limits apply to cars,
+wheels and liveries, one package at a time.
 
 ### Course recipes
 
@@ -1472,6 +1799,7 @@ skill = league         ; league, easy, normal, hard, professional
 cars = 3               ; opponents it draws, 0 to 31 (0: you race alone), repeating the pool's cars when it has fewer (default: as many as the pool has, at most 5)
 start = rolling        ; league, standing, rolling (default: league, the base race's)
 tire_wear = on         ; league, off, on (default: league, the base race's)
+tire_wear_scale = 2x   ; default, 1x, 2x, 4x: wear on, that many times as fast (default: the race's own)
 catch_up = off         ; league, off, on (default: league, the base race's)
 grid = listed          ; drawn, listed (default: drawn, as GT3)
 place = 1              ; your place on the grid, 1 = pole, or last (default: last, as GT3)
@@ -1567,10 +1895,17 @@ opponents = r34_gtr_v_99   ; a lineup of its own (single races only)
   after 5 seconds), `standing` a series race's; `on` an endurance race's tire
   wear (GT3 has one wear curve), `off` a race without wear. Races on dirt never
   wear their tires, as in GT3.
+- `tire_wear_scale` turns tire wear on and makes the tires wear 1, 2 or 4
+  times as fast, as **Expert mode → Tire wear** does; a race that has no wear
+  of its own takes an endurance race's. The player's own Tire wear choice, when
+  not Default, comes first. `fuel_usage_scale` is GT4's (GT3 has no fuel use)
+  and has no effect here.
 - `catch_up` is the race's rubber band (cars far ahead of you slow down, cars
   far behind you speed up): `off` clears it, `on` copies the arcade Normal
   race's (`ANST0001`, on dirt `ANAD0001`, as Quick race's custom race with
   catch-up on), `league` keeps the base race's.
+- [Offline event rules](EVENT_RULES.md) add optional pit requirements, driver changes, time penalties,
+  ballast and driver settings for specific parts of a lap. The settings belong to the selected event.
 - `grid` and `place` are ours, as `points` is: GT3's records have no field for
   them. GT3 draws a race's opponents from its pool at random, lines them up by
   weight per power (the best on pole) and starts you last. `grid = listed`
@@ -1622,7 +1957,7 @@ finish = 4              ; optional: the car's paint (0 = its first) whose finish
 ```
 
 - **model** is the car's model, the name of its body file `cars/day/<model>`.
-  The **Car viewer** (Developer options) lists every model with the name of a
+  The **Car viewer** (Developer tools) lists every model with the name of a
   car on it (`ni0137  SKYLINE GT-R Vspec`). Several cars share a body (a car
   and its race versions); they all get the colour.
 - For a car added by a mod, **model** is `mod:` and the car's label
