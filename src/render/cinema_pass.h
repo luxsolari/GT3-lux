@@ -10,6 +10,7 @@
 //   tier4: volumetric spray: a 128x24x128 Navier-Stokes fluid grid that moves up to 131,072 spray particles.
 
 #include "render/math3d.h"
+#include "render/record_thread.h"
 
 #include <SDL3/SDL_gpu.h>
 #include <atomic>
@@ -316,6 +317,13 @@ public:
     // the tone-mapped result to `dst_color` (pw x ph). `src_is_hdr`: View3D left out its grade (tier3), whose exposure
     // the tone mapping then applies. Returns the full-size depth written by this call, or null
     // when the auxiliary pass did not run. Owned by CinemaPass until the next encode.
+    // The auxiliary G-buffer's recording on a worker thread, for the encode() that follows with the same arguments:
+    // start_aux before the caller records its scene, submit_aux once the scene's commands are submitted. Without them,
+    // or where start_aux does nothing (no auxiliary pass, GPU pass timing, GT3R_AUX_THREAD=0), encode() records it.
+    void start_aux(int pw, int ph, const Mat4& view, const Mat4& proj, const Vec3& eye, std::span<const DrawItem> items,
+                   const DrawOptions& opt, bool cycle);
+    void submit_aux();
+
     SDL_GPUTexture* encode(SDL_GPUCommandBuffer*& cmd, SDL_GPUTexture* src_color, SDL_GPUTexture* dst_color, bool src_is_hdr,
                            int pw, int ph, int cap_w, int cap_h, const Mat4& view, const Mat4& proj, const Vec3& eye,
                            std::span<const DrawItem> items, const DrawOptions& opt, bool cycle);
@@ -329,6 +337,9 @@ public:
 
 private:
     bool ensure_pipelines();
+    // The size (other sizes' targets go) and, with need_aux, the auxiliary pass's targets.
+    void ensure_aux_targets(int pw, int ph, bool need_aux);
+    bool use_prev_view(const CinemaOptions& ci, const Vec3& eye) const;
     bool ensure_targets(int pw, int ph, bool need_aux, bool need_csm, bool need_ao, bool need_dof, bool need_mblur,
                         bool need_tier3, bool need_fluid, bool need_bloom, int rt_mode);
     // The spray's grid and particles, made on the first frame with it on (false: the device could not make them, and
@@ -342,6 +353,8 @@ private:
     void release_targets();
     void release_pipelines();
 
+    RecordThread aux_thread_;
+    bool aux_started_ = false;
     void encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const Mat4& proj, const Vec3& eye,
                     std::span<const DrawItem> items, const DrawOptions& opt, bool has_prev_vp,
                     const Mat4& prev_vp, CinemaTargets targets);

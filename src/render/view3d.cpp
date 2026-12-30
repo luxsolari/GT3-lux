@@ -966,6 +966,12 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
     dt.stencil_load_op = ctx_.stencil() ? dt.load_op : SDL_GPU_LOADOP_DONT_CARE; // (the frame alpha's full bit: PipelineKey::stencil)
     dt.stencil_store_op = ctx_.stencil() ? dt.store_op : SDL_GPU_STOREOP_DONT_CARE;
     dt.cycle = cycle && !opt.repeated;
+    // CinemaPass's auxiliary pass is recorded on a worker thread while the scene is recorded here, and submitted after
+    // the scene's commands.
+    if (opt.cinema.any()) {
+        if (!cinema_) cinema_ = std::make_unique<CinemaPass>(ctx_);
+        cinema_->start_aux(pw, ph, view, proj, eye, items, opt, cycle);
+    }
     SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &ct, 1, &dt);
     if (ctx_.stencil()) SDL_SetGPUStencilReference(pass, 1);
     SDL_SetGPUViewport(pass, &used_viewport);
@@ -1089,9 +1095,9 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
         ctx_.note_submit();
         gpu_pass_timer().mark(ctx_.device(), cmd, "scene", ctx_.frame_serial()); // (submits only when timing)
         SDL_SubmitGPUCommandBuffer(cmd);
+        cinema_->submit_aux();
         cmd = SDL_AcquireGPUCommandBuffer(ctx_.device());
         if (!cmd) return;
-        if (!cinema_) cinema_ = std::make_unique<CinemaPass>(ctx_);
         SDL_GPUTexture* depth = cinema_->encode(cmd, color_, color_, cinema_hdr, pw, ph, width_, height_,
                                                 view, proj, eye, items, opt, cycle);
         if (want_depth && depth) mod_depth_.texture = depth;

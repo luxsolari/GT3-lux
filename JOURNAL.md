@@ -1,5 +1,13 @@
 # Journal
 
+## 2026-12-30 — G-buffer pass recorded on a worker thread
+
+- `CinemaPass::start_aux` / `submit_aux` (`render/record_thread.h`): the auxiliary pass is recorded into its own command buffer while `View3D::draw` records the scene, and submitted right after the scene's. `GT3R_AUX_THREAD=0` records it in line again. Off under `GT3R_GPU_PASS_TIMING` and OpenGL ES.
+- The worker must not write: palette textures are uploaded on the main thread first (`GpuModel::sample_stale`) and it reads `texture_handle`. Keep `encode_aux` free of lazy state.
+- Measured, visible window, unpaced, 16 cars at the Nurburgring, Vulkan: day 6.55 -> 5.43 ms a frame (3 runs each), night 6.89 -> 5.93 ms (1 run each).
+- Verified: day stills differ only in the FPS counter and dust; a 20000-frame cockpit run ended cleanly; `gt3r_tests` 0 failures (394 skipped).
+- Not checked: Metal, split screen, VR, window resizing mid-race.
+
 ## 2026-12-30 — Night headlamp shadow rays shared beyond 40 m; per-pass GPU timing
 
 - `cinema_rt_shadow.comp` (Standard ray tracing): a car's two headlamps share one shadow ray for pixels 40 m or farther from the lamps; nearer pixels still trace both. Full quality unchanged.

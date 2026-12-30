@@ -189,6 +189,17 @@ public:
         if (index < m.indexed_.size() && m.indexed_[index]) m.sample_indexed(index);
         return m.textures_[index].texture;
     }
+    // The same texture for a thread that records beside the main one: nothing is uploaded or marked, so
+    // sample_stale() first, on the main thread.
+    SDL_GPUTexture* texture_handle(size_t index) const {
+        return (texture_source_ ? texture_source_ : this)->textures_[index].texture;
+    }
+    // sampled_texture() for each index_texture with colors not yet uploaded.
+    void sample_stale() const {
+        const GpuModel& m = texture_source_ ? *texture_source_ : *this;
+        for (size_t i = 0; i < m.indexed_.size(); ++i)
+            if (m.indexed_[i] && !texture_current(i)) m.sample_indexed(i);
+    }
     // False while an index_texture has colors that are not uploaded (nothing sampled it since).
     bool texture_current(size_t index) const {
         const GpuModel& m = texture_source_ ? *texture_source_ : *this;

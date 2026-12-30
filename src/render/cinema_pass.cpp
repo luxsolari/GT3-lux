@@ -420,6 +420,7 @@ float s2l(float c) { return std::pow(std::clamp(c, 0.0f, 1.0f), 2.2f); }
 
 CinemaPass::CinemaPass(GpuContext& ctx) : ctx_(ctx) {}
 CinemaPass::~CinemaPass() {
+    submit_aux();
     gpu_pass_timer().report();
     release_targets();
     release_pipelines();
@@ -971,24 +972,17 @@ void CinemaPass::release_spray() {
     fluid_initialized_ = false;
 }
 
-bool CinemaPass::ensure_targets(int pw, int ph, bool need_aux, bool need_csm, bool need_ao, bool need_dof,
-                                bool need_mblur, bool need_tier3, bool need_fluid, bool need_bloom, int rt_mode) {
+void CinemaPass::ensure_aux_targets(int pw, int ph, bool need_aux) {
     SDL_GPUDevice* dev = ctx_.device();
-    if (!dev) return false;
     if (pw != w_ || ph != h_) {
         release_targets();
         w_ = pw, h_ = ph;
         has_prev_ = false;
     }
-
     const int hw = std::max(pw / 2, 1), hh = std::max(ph / 2, 1);
     const SDL_GPUTextureUsageFlags rt = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
     constexpr SDL_GPUTextureFormat kHdr = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
-    const SDL_GPUTextureFormat kHdrRgb = hdr_rgb_fmt_;
     constexpr SDL_GPUTextureFormat kCol = GpuContext::kColorFormat;
-
-    if (!hdr_a_) hdr_a_ = make_tex(dev, kHdrRgb, rt, pw, ph);
-
     if (need_aux) {
         const SDL_GPUTextureUsageFlags du = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
         if (!aux_dn_) aux_dn_ = make_tex(dev, dn_fmt_, rt, pw, ph);
@@ -999,6 +993,48 @@ bool CinemaPass::ensure_targets(int pw, int ph, bool need_aux, bool need_csm, bo
         if (!half_depth_) half_depth_ = make_tex(dev, SDL_GPU_TEXTUREFORMAT_R32_FLOAT, rt, hw, hh);
         if (!half_vel_) half_vel_ = make_tex(dev, SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT, rt, hw, hh);
     }
+}
+
+bool CinemaPass::use_prev_view(const CinemaOptions& ci, const Vec3& eye) const {
+    const bool eye_jump = has_prev_ && length(eye - prev_eye_) > 8.0f;
+    return has_prev_ && !ci.camera_cut && !eye_jump;
+}
+
+void CinemaPass::start_aux(int pw, int ph, const Mat4& view, const Mat4& proj, const Vec3& eye,
+                           std::span<const DrawItem> items, const DrawOptions& opt, bool cycle) {
+    aux_started_ = false;
+    const char* off = SDL_getenv("GT3R_AUX_THREAD");
+    if ((off && *off == '0') || SDL_getenv("GT3R_GPU_PASS_TIMING") || ctx_.gles()) return;
+    if (!opt.cinema.any() || !opt.cinema.needs_aux() || pw <= 0 || ph <= 0 || !ensure_pipelines()) return;
+    ensure_aux_targets(pw, ph, true);
+    if (!aux_dn_ || !aux_vm_ || !aux_alb_ || !aux_depth_) return;
+    // The one lazy write of the models' textures, before the worker reads them.
+    for (const DrawItem& item : items)
+        if (item.model && item.model->valid()) item.model->sample_stale();
+    const bool use_prev = use_prev_view(opt.cinema, eye);
+    aux_thread_.start(ctx_.device(), [this, view, proj, eye, items, &opt, use_prev, cycle](SDL_GPUCommandBuffer* cmd) {
+        encode_aux(cmd, view, proj, eye, items, opt, use_prev, prev_vp_, CinemaTargets{cycle});
+    });
+    aux_started_ = true;
+}
+
+void CinemaPass::submit_aux() {
+    if (aux_started_ && !aux_thread_.submit()) aux_started_ = false; // (no command buffer: encode() records it)
+}
+
+bool CinemaPass::ensure_targets(int pw, int ph, bool need_aux, bool need_csm, bool need_ao, bool need_dof,
+                                bool need_mblur, bool need_tier3, bool need_fluid, bool need_bloom, int rt_mode) {
+    SDL_GPUDevice* dev = ctx_.device();
+    if (!dev) return false;
+    ensure_aux_targets(pw, ph, need_aux);
+    const int hw = std::max(pw / 2, 1), hh = std::max(ph / 2, 1);
+    const SDL_GPUTextureUsageFlags rt = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    constexpr SDL_GPUTextureFormat kHdr = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+    const SDL_GPUTextureFormat kHdrRgb = hdr_rgb_fmt_;
+    constexpr SDL_GPUTextureFormat kCol = GpuContext::kColorFormat;
+
+    if (!hdr_a_) hdr_a_ = make_tex(dev, kHdrRgb, rt, pw, ph);
+
     if (need_csm) {
         const SDL_GPUTextureUsageFlags du = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
         for (int i = 0; i < kCsmCount; ++i) {
@@ -1277,7 +1313,7 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
             SDL_GPUSampler* samp = clamp_samp;
             if (prim.texture >= 0 && size_t(prim.texture) < textures.size() && textures[size_t(prim.texture)].has_texture()) {
                 const auto& ti = textures[size_t(prim.texture)];
-                tex = item.model->sampled_texture(size_t(prim.texture));
+                tex = item.model->texture_handle(size_t(prim.texture));
                 samp = ctx_.sampler(ti.clamp_u || (prim.flags & scene::kClampU),
                                     ti.clamp_v || (prim.flags & scene::kClampV), ti.no_mips);
             }
@@ -1754,8 +1790,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer*& cmd, SDL_GPUTexture* s
     const bool need_csm = do_shadows && (rt_mode == 0 || !rt_was_active_);
 
     const Mat4 cur_vp = proj * view;
-    const bool eye_jump = has_prev_ && length(eye - prev_eye_) > 8.0f;
-    const bool use_prev_vp = has_prev_ && !ci.camera_cut && !eye_jump;
+    const bool use_prev_vp = use_prev_view(ci, eye);
     const bool do_mblur = ci.tier2 && ci.motion_blur && use_prev_vp;
 
     // The bloom mips serve tier1's bloom and tier3 (lights, materials, shadows, SSGI), whose lamps glow through them.
@@ -1800,7 +1835,12 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer*& cmd, SDL_GPUTexture* s
     const float p22 = proj.at(2, 2);
     const float p23 = proj.at(2, 3);
     if (need_aux) {
-        encode_aux(cmd, view, proj, eye, items, opt, use_prev_vp, prev_vp_, targets);
+        if (!aux_started_) { // (else recorded beside the scene and submitted after it: start_aux)
+            for (const DrawItem& item : items)
+                if (item.model && item.model->valid()) item.model->sample_stale();
+            encode_aux(cmd, view, proj, eye, items, opt, use_prev_vp, prev_vp_, targets);
+        }
+        aux_started_ = false;
         mark("gbuffer");
 
         // The half-resolution G-buffer in one pass: half_dn_, half_depth_ and the decoded velocity half_vel_. The
