@@ -467,9 +467,10 @@ void main() {
                     // brake lamps & static overhead streetlamps trace car-only BVH2 TLAS.
                     uint ray_root = is_headlight ? u.tlas_roots.y : u.tlas_roots.x;
                     // A headlamp shining the way the camera looks throws the cars' shadows away from it: kept to a
-                    // few metres (a car's underside stays dark), the reach jittered so it has no hard end.
+                    // few metres (a car's underside stays dark). A fixed reach: a jittered or patterned one showed as
+                    // grain, since nothing smooths these rays over time.
                     bool from_behind = is_headlight && dot(u.light_dir[i].xyz, view_fwd) > 0.5;
-                    float car_reach = from_behind ? mix(3.5, 6.0, h1) : t_max;
+                    float car_reach = from_behind ? 5.0 : t_max;
                     // On the road and on cars such a lamp's ray then has only that near car to find: the small car tree alone.
                     if (from_behind && (is_road || is_car)) {
                         ray_root = u.tlas_roots.x;
