@@ -425,9 +425,10 @@ void CarLampGlows::draw(SDL_Renderer* r, const SDL_FRect& rect, const render::Ma
 
 void CarLampGlows::add(render::ScreenBatch& b, const SDL_FRect& rect, const render::Mat4& view, const render::Vec3& eye,
                        const render::Frustum& fr, const std::vector<Car>& cars, const Blocked& blocked,
-                       const render::Mat4* proj, OcclusionHistory* hist) const {
+                       const render::Mat4* proj, OcclusionHistory* hist, float size) const {
     if (!active_) return;
-    const LampType& ty = type_;
+    LampType ty = type_;
+    ty.glow *= size, ty.halo *= size;
     auto xdir = [](const render::Mat4& m, const render::Vec3& d) {
         return render::Vec3{m.at(0, 0) * d.x + m.at(0, 1) * d.y + m.at(0, 2) * d.z,
                             m.at(1, 0) * d.x + m.at(1, 1) * d.y + m.at(1, 2) * d.z,

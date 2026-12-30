@@ -187,7 +187,7 @@ public:
     // As LampGlows::add / draw.
     void add(render::ScreenBatch& b, const SDL_FRect& rect, const render::Mat4& view, const render::Vec3& eye,
              const render::Frustum& fr, const std::vector<Car>& cars, const Blocked& blocked,
-             const render::Mat4* proj = nullptr, OcclusionHistory* hist = nullptr) const;
+             const render::Mat4* proj = nullptr, OcclusionHistory* hist = nullptr, float size = 1.0f) const; // size: on the glows' and halos'
     void draw(SDL_Renderer* r, const SDL_FRect& rect, const render::Mat4& view, const render::Vec3& eye,
               const render::Frustum& fr, const std::vector<Car>& cars, const Blocked& blocked,
               OcclusionHistory* hist = nullptr) const;
