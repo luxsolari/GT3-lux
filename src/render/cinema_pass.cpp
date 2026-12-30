@@ -1337,7 +1337,11 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
             fu.inv_res[0] = 1.0f / float(w_);
             fu.inv_res[1] = 1.0f / float(h_);
             // (inv_res.z: the vertex colour's factor on the scenery's albedo; 0: the texture alone)
-            fu.inv_res[2] = !opt.cinema.albedo_vertex_color || is_car_vis ? 0.0f : (prim.flags & scene::kVertexColor2x) != 0 ? 255.0f / 128.0f : 1.0f;
+            // A car's untextured pre-lit shapes (the far level's own tyres, black) have their colour in the vertices alone.
+            const bool vertex_colored_car = is_car_vis && tex == white && (prim.flags & scene::kUnlit) != 0;
+            fu.inv_res[2] = !vertex_colored_car && (!opt.cinema.albedo_vertex_color || is_car_vis) ? 0.0f
+                            : (prim.flags & scene::kVertexColor2x) != 0                            ? 255.0f / 128.0f
+                                                                                                   : 1.0f;
             fu.inv_res[3] = 0.0f;
             if (is_car_vis && prim.material.valid && !(prim.flags & scene::kUnlit)) {
                 const float dmax = std::max({prim.material.diffuse[0], prim.material.diffuse[1], prim.material.diffuse[2]});
