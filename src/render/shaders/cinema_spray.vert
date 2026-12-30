@@ -44,6 +44,8 @@ const vec2 QUAD_OFF[6] = vec2[6](
     vec2(-1.0, -1.0), vec2( 1.0,  1.0), vec2(-1.0,  1.0)
 );
 
+const float kLampCap = 0.12; // the most the lamps add to a puff (its brightest channel, before its colour)
+
 void main() {
     bool want_drops = (u.sky_color.w >= 0.5);
     uint pid = alive_ids[(want_drops ? 131072u : 0u) + uint(gl_InstanceIndex)];
@@ -231,6 +233,7 @@ void main() {
     }
 
     // The lights glow in the spray.
+    vec3 lamps = vec3(0.0);
     int n_lights = int(u.sun_dir.w + 0.5);
     for (int i = 0; i < n_lights; ++i) {
         vec3 Lvec = u.light_pos[i].xyz - pos;
@@ -250,8 +253,10 @@ void main() {
         float l_phase = 0.50 + 0.70 * pow(max(0.0, l_cos * 0.5 + 0.5), 2.5);
         // Faint by day, strong at night.
         float light_gain = (u.horizon_col.w > 0.5) ? 1.10 : 0.42;
-        lit += p.col_alpha.rgb * u.light_col[i].rgb * (att * l_phase * light_gain);
+        lamps += u.light_col[i].rgb * (att * l_phase * light_gain);
     }
+    // Rolled off: the lamps are exposed for the road far ahead, and lit a puff near one as bright as fire.
+    lit += p.col_alpha.rgb * lamps / (1.0 + max(lamps.r, max(lamps.g, lamps.b)) / kLampCap);
 
     // The soft-particle fade distance (m), from the puff's size.
     float soft_m = is_mist ? clamp(half_w * 1.45, 0.14, 0.55) : 0.06;

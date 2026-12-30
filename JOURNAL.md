@@ -1,5 +1,13 @@
 # Journal
 
+## 2026-12-30 — Screenshot round: tail lamps, near-car light, dust, bonnet
+
+- Tail lamps had only a halo unless braking, so read as off after dark. CarLampGlows::Car::running adds a glow at 0.35 of a brake lamp's. The earlier check used braking grid cars and missed this.
+- Headlamp diffuse cap on nearby cars 0.03 -> 0.08 (0.03 left them near silhouettes, 0.2 blew out yellow paint).
+- Dust: lamp light on a puff is exposed for the far road; rolled off at 0.12 (cinema_spray.vert). It glowed like fire.
+- Red lamps on the bonnet (within 3-5 m of the camera) dimmed; effect is modest, a faint glint remains.
+- Verified: stills, with brakes and dirt forced by temporary switches; engine tests 0 failures.
+
 ## 2026-12-30 — Close-range tail-lights; grain in headlamp shadows
 
 - Grain: the random 3.5-6 m reach of shadows behind the view stippled (RT shadow rays are not smoothed over time). Fixed 5 m now. A 2x2 pattern still showed as a mesh.

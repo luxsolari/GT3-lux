@@ -172,6 +172,7 @@ struct CarLampSet {
 
 class CarLampGlows {
 public:
+    static constexpr float kRunningGlow = 0.35f; // a running tail lamp's glow, of a brake lamp's
     // `env0` = slot 32, `flare` = race/flare.bin (empty: a procedural stand-in sprite). `gpu`: the
     // sprites for the 3D views too.
     void load(SDL_Renderer* r, render::GpuContext* gpu, ByteSpan env0, ByteSpan flare);
@@ -181,6 +182,7 @@ public:
         render::Mat4 model; // car (model) frame -> world
         float k = 0;        // lamp factor k/4
         bool brake_now = false;
+        float running = 0;  // 0..1, after dark: the tail lamps glow without braking
         int slot = 0;       // which car it is (OcclusionHistory::add's `car`)
     };
     using Blocked = LampGlows::Blocked;

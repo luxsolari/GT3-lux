@@ -702,6 +702,12 @@ void main() {
                 float near_car = 1.0 - smoothstep(12.0, 32.0, distance(world_pos, eye_world));
                 dyn_spec = min(dyn_spec, spec_before + vec3(mix(64.0, 0.03, near_car)));
             }
+            // Another car's red lamps on the panels right before the camera (the hood view's bonnet): a red smear.
+            if (is_car && !is_headlight && u.light_col[i].r > 2.0 * u.light_col[i].g) {
+                float own = 1.0 - smoothstep(3.0, 5.0, distance(world_pos, eye_world));
+                dyn_diff = diff_before + (dyn_diff - diff_before) * (1.0 - 0.8 * own);
+                dyn_spec = min(dyn_spec, spec_before + vec3(mix(64.0, 0.02, own)));
+            }
             }
         }
         if (do_rt_light_sh) {
@@ -730,7 +736,7 @@ void main() {
         if (is_car) {
             float near_car = 1.0 - smoothstep(12.0, 32.0, distance(world_pos, eye_world));
             float mx = max(max(car_head.r, car_head.g), car_head.b);
-            dyn_diff -= car_head * (1.0 - 1.0 / (1.0 + near_car * mx / 0.03));
+            dyn_diff -= car_head * (1.0 - 1.0 / (1.0 + near_car * mx / 0.08));
         }
         hdr += dyn_diff + dyn_spec;
         }

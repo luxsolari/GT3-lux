@@ -517,7 +517,9 @@ void CarLampGlows::add(render::ScreenBatch& b, const SDL_FRect& rect, const rend
                 float I = l.fade ? car.k : (car.brake_now ? 1.0f : 0.0f);
                 if (I > 0) lamp(car, l, true, I);
             }
-        for (const CarLampRecord& l : car.lamps->tail) lamp(car, l, l.glow, 1.0f);
+        // Running lamps (ours): after dark a tail lamp with only a halo read as off.
+        for (const CarLampRecord& l : car.lamps->tail)
+            lamp(car, l, l.glow || car.running > 0, l.glow ? 1.0f : kRunningGlow * car.running);
     }
 }
 
