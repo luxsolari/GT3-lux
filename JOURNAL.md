@@ -1,5 +1,16 @@
 # Journal
 
+## 2026-12-30 — Night playtest fixes: wheels, shadows from behind, tail-lights, dusk jump
+
+- White wheels without full car detail: far-level meshes draw their own tyres untextured and pre-lit; the G-buffer ignored vertex colour on cars.
+- Headlamps shining with the view: cars' shadows end at 3.5-6 m on road and cars (rt shadow pass 5.09 -> 3.67 ms, 16 cars, night).
+- Tail-lights: headlamp diffuse on cars within 12-32 m is capped by its brightest channel (`cinema_lighting.frag`); rear red lenses cover 85 % of what is under them (emissive blend ONE, ONE_MINUS_SRC_ALPHA).
+- Dusk/dawn jump: `night_course` flipped at night share 0.5. `CinemaOptions::night` (0 to 1) now blends every reader.
+- `CarLampGlows::add` takes a size factor.
+- Verified: stills (Vulkan, lighting full, RT standard); `gt3r_tests` 1 failure, `join_link_hand_over` (a 5 s time limit), passing 3 of 3 alone.
+- Ruled out as the dusk flicker: the steady clock (a parked car changes the same frame to frame with it frozen) and the `sun` flag.
+- Not checked: Metal, RT full (reflections and GI), lighting full with RT off (headless stills can't take that path).
+
 ## 2026-12-30 — G-buffer pass recorded on a worker thread
 
 - `CinemaPass::start_aux` / `submit_aux` (`render/record_thread.h`): the auxiliary pass is recorded into its own command buffer while `View3D::draw` records the scene, and submitted right after the scene's. `GT3R_AUX_THREAD=0` records it in line again. Off under `GT3R_GPU_PASS_TIMING` and OpenGL ES.
