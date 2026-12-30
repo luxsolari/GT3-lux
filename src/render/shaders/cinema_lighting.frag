@@ -626,6 +626,9 @@ void main() {
                     if (occ < 0.01) continue;
                 }
             } else if (is_headlight && n_cars_occ > 0 && d > 3.2) {
+                // A headlamp shining the way the camera looks: a car's shadow from it reaches a few metres only
+                // (cinema_rt_shadow.comp).
+                bool from_behind = dot(u.light_dir[i].xyz, -normalize(u.inv_view[2].xyz)) > 0.5;
                 for (int c = 0; c < 6; ++c) {
                     if (c >= n_cars_occ) break;
                     vec3 oc = u.car_occ[c].xyz - world_pos;
@@ -636,7 +639,8 @@ void main() {
                         float r_out = u.car_occ[c].w;
                         if (perp2 < r_out * r_out) {
                             float r_in = r_out * 0.62;
-                            occ *= smoothstep(r_in * r_in, r_out * r_out, perp2);
+                            float open_ = smoothstep(r_in * r_in, r_out * r_out, perp2);
+                            occ *= from_behind ? mix(open_, 1.0, smoothstep(3.5, 6.0, t)) : open_;
                             if (occ < 0.02) break;
                         }
                     }

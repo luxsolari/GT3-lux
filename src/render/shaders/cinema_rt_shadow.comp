@@ -26,6 +26,7 @@ struct RtInstance {
 };
 
 const uint kRtTriGlass        = 1u << 2;
+const uint kRtInstIsCar       = 1u << 0;
 const uint kRtInstHideGlass   = 1u << 4;
 const uint kInvalidRoot       = 0xFFFFFFFFu;
 const int  kMaxLights         = 48;
@@ -96,7 +97,8 @@ bool hit_tri(vec3 orig, vec3 dir, float t_min, float t_max, uint tri_i, out floa
 }
 
 // Any-hit shadow ray through a dedicated compact TLAS (root_node = car_tlas_root or shadow_tlas_root) -> BLAS.
-bool trace_shadow(vec3 orig, vec3 dir, float t_min, float t_max, uint root_node, out float out_t) {
+// car_reach: cars block only hits nearer than it (t_max: as anything else).
+bool trace_shadow(vec3 orig, vec3 dir, float t_min, float t_max, float car_reach, uint root_node, out float out_t) {
     out_t = t_max;
     if (root_node == kInvalidRoot) return false;
 
@@ -127,9 +129,10 @@ bool trace_shadow(vec3 orig, vec3 dir, float t_min, float t_max, uint root_node,
                 vec3 lneg = -lo * linv;
                 uint nb = meta.x;
                 uint tb = meta.y;
+                float t_far = ((meta.z & kRtInstIsCar) != 0u) ? min(t_max, car_reach) : t_max;
 
                 float bt;
-                if (!hit_aabb_fma(linv, lneg, blas_nodes[nb].bmin_first.xyz, blas_nodes[nb].bmax_cnt.xyz, t_min, t_max, bt)) {
+                if (!hit_aabb_fma(linv, lneg, blas_nodes[nb].bmin_first.xyz, blas_nodes[nb].bmax_cnt.xyz, t_min, t_far, bt)) {
                     continue;
                 }
 
@@ -145,7 +148,7 @@ bool trace_shadow(vec3 orig, vec3 dir, float t_min, float t_max, uint root_node,
                             uint tri_i = tb + bfirst + ti;
                             if (hide_glass && ((blas_tris[tri_i].n12_aux.z & kRtTriGlass) != 0u)) continue;
                             float ht;
-                            if (hit_tri(lo, ld, t_min, t_max, tri_i, ht)) {
+                            if (hit_tri(lo, ld, t_min, t_far, tri_i, ht)) {
                                 out_t = ht;
                                 return true;
                             }
@@ -156,8 +159,8 @@ bool trace_shadow(vec3 orig, vec3 dir, float t_min, float t_max, uint root_node,
                         uint c0 = bfirst;
                         uint c1 = c0 + 1u;
                         float t0, t1;
-                        bool h0 = hit_aabb_fma(linv, lneg, blas_nodes[nb + c0].bmin_first.xyz, blas_nodes[nb + c0].bmax_cnt.xyz, t_min, t_max, t0);
-                        bool h1 = hit_aabb_fma(linv, lneg, blas_nodes[nb + c1].bmin_first.xyz, blas_nodes[nb + c1].bmax_cnt.xyz, t_min, t_max, t1);
+                        bool h0 = hit_aabb_fma(linv, lneg, blas_nodes[nb + c0].bmin_first.xyz, blas_nodes[nb + c0].bmax_cnt.xyz, t_min, t_far, t0);
+                        bool h1 = hit_aabb_fma(linv, lneg, blas_nodes[nb + c1].bmin_first.xyz, blas_nodes[nb + c1].bmax_cnt.xyz, t_min, t_far, t1);
                         if (h0 && h1) {
                             uint near_c = (t0 < t1) ? c0 : c1;
                             uint far_c  = (t0 < t1) ? c1 : c0;
@@ -353,7 +356,7 @@ void main() {
                 float ang = base_ang + float(s) * 2.39996323;
                 vec3 r_dir = normalize(sun_w + (st * cos(ang) + sb * sin(ang)) * rad);
                 float hit_t;
-                if (trace_shadow(r_orig, r_dir, 0.012, sun_tmax, sun_root, hit_t)) {
+                if (trace_shadow(r_orig, r_dir, 0.012, sun_tmax, sun_tmax, sun_root, hit_t)) {
                     bdist_min = min(bdist_min, hit_t);
                 } else {
                     vis_sum += 1.0;
@@ -409,6 +412,7 @@ void main() {
             // A car's two headlamps get a ray each near them, where their shadows stand apart, and one between
             // them beyond (Full quality: one between them everywhere).
             float pair_from = (u.extra.y > 0.5) ? 0.0 : kPairFrom;
+            vec3 view_fwd = -normalize(u.inv_view[2].xyz);
 
             for (int word = 0; word < 2; ++word) {
                 uint in_tile = (word == 0) ? lmask.x : lmask.y;
@@ -462,8 +466,17 @@ void main() {
                     // Headlights trace compact shadow TLAS (cars + headlight-cone scenery);
                     // brake lamps & static overhead streetlamps trace car-only BVH2 TLAS.
                     uint ray_root = is_headlight ? u.tlas_roots.y : u.tlas_roots.x;
+                    // A headlamp shining the way the camera looks throws the cars' shadows away from it: kept to a
+                    // few metres (a car's underside stays dark), the reach jittered so it has no hard end.
+                    bool from_behind = is_headlight && dot(u.light_dir[i].xyz, view_fwd) > 0.5;
+                    float car_reach = from_behind ? mix(3.5, 6.0, h1) : t_max;
+                    // On the road and on cars such a lamp's ray then has only that near car to find: the small car tree alone.
+                    if (from_behind && (is_road || is_car)) {
+                        ray_root = u.tlas_roots.x;
+                        t_max = min(t_max, car_reach);
+                    }
                     float hit_t;
-                    if (trace_shadow(l_orig, to_t / dist_t, 0.025, t_max, ray_root, hit_t)) {
+                    if (trace_shadow(l_orig, to_t / dist_t, 0.025, t_max, car_reach, ray_root, hit_t)) {
                         if (word == 0) vis_mask.x &= ~(me | other);
                         else           vis_mask.y &= ~(me | other);
                     }
