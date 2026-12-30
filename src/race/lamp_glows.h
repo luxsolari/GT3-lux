@@ -173,6 +173,7 @@ struct CarLampSet {
 class CarLampGlows {
 public:
     static constexpr float kRunningGlow = 0.35f; // a running tail lamp's glow, of a brake lamp's
+    static constexpr float kSideGlow = 0.35f; // the least glow of a lit lamp seen off its axis, times that angle's cosine
     // `env0` = slot 32, `flare` = race/flare.bin (empty: a procedural stand-in sprite). `gpu`: the
     // sprites for the 3D views too.
     void load(SDL_Renderer* r, render::GpuContext* gpu, ByteSpan env0, ByteSpan flare);

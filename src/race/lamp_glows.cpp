@@ -460,6 +460,8 @@ void CarLampGlows::add(render::ScreenBatch& b, const SDL_FRect& rect, const rend
             render::Vec3 av = xdir(view, axis);
             float d = len > 0 ? dot(av, tv) / len : 0;
             D = d < 0 ? -1.0f : directional_power(d, l.exponent);
+            // With our lit lamps (ours): the falloff left a lamp seen from a side with its halo only.
+            if (car.running > 0 && d > 0) D = std::max(D, kSideGlow * d);
         }
         // The glow and halo sit at the lamp position, pulled along the view ray to depth
         // z + 0.5 x the viewing axis' view-space z.
