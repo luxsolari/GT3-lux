@@ -151,6 +151,7 @@ struct RtShadowUBO {
     float light_dir[kMaxLights][4];
     float light_col[kMaxLights][4];
     uint32_t tlas_roots[4]; // x: car_tlas_root, y: shadow_tlas_root (~0u if empty)
+    uint32_t twin_mask[4];  // x, y: the lights that are a car's second headlamp (Full only)
 };
 
 struct RtReflectUBO {
@@ -2110,6 +2111,7 @@ void CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* src_color, SD
                         rsu.light_pos[i][0] = L.pos.x; rsu.light_pos[i][1] = L.pos.y; rsu.light_pos[i][2] = L.pos.z; rsu.light_pos[i][3] = L.range;
                         rsu.light_dir[i][0] = L.dir.x; rsu.light_dir[i][1] = L.dir.y; rsu.light_dir[i][2] = L.dir.z; rsu.light_dir[i][3] = L.cos_outer;
                         rsu.light_col[i][0] = L.rgb[0]; rsu.light_col[i][1] = L.rgb[1]; rsu.light_col[i][2] = L.rgb[2]; rsu.light_col[i][3] = L.cos_inner;
+                        if (L.twin && rt_full_res) rsu.twin_mask[i / 32] |= 1u << (i % 32);
                     }
                 }
                 rsu.extra[3] = float(nl_sh);

@@ -43,6 +43,8 @@ struct CinemaLight {
     float rgb[3] = {1.0f, 1.0f, 1.0f}; // linear color times intensity
     float cos_inner = 0.90f;           // a spotlight's inner cone (cosine)
     bool volumetric = false;
+    // The second headlamp of a car, pushed right after its first: ray tracing Full casts one shadow ray for the two.
+    bool twin = false;
 };
 
 // A car in the spray's fluid grid: a moving box the air flows around, with a wake behind it.

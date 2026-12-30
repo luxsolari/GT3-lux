@@ -102,6 +102,9 @@ void main() {
 
     // (the road's test above reads the texture alone) A course's colour and baked shading are largely in its vertex colours.
     vec3 shade = u.inv_res.z > 0.0 ? v_color_rgb * u.inv_res.z : vec3(1.0);
+    // Only the lamps and relights read this colour. On the road, painted shadows (trees, bridges) are brought up to a
+    // least brightness, or a headlamp's beam would sink into them; their tint stays.
+    if (mat_class > 0.25 && mat_class < 0.65) shade *= max(1.0, 0.75 / max(dot(shade, vec3(0.2126, 0.7152, 0.0722)), 0.05));
     vec3 surf_alb = clamp(tex.rgb * u.mat_diff.rgb * shade, vec3(0.0), vec3(1.0));
     // R10G10B10A2_UNORM: 4 bytes a pixel, half of RGBA16F.
     o_dn = vec4(n * 0.5 + 0.5, 1.0);

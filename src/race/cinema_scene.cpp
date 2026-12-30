@@ -58,8 +58,8 @@ void add_car_lights(std::vector<render::CinemaLight>& out, const CarLights& car,
     const CarLampSet empty;
     const CarLampSet& lamps = car.lamps ? *car.lamps : empty;
     if ((night || (wet_road && car.lamps_on)) && out.size() + 2 <= max) {
-        const float gain = night ? (car.ray_traced ? 16.5f : 15.0f) : 4.5f;
-        const float range = night ? 130.0f : 16.0f;
+        const float gain = night ? (car.ray_traced ? 8.25f : 7.5f) : 4.5f;
+        const float range = night ? 220.0f : 16.0f; // (a high beam's reach at night)
         auto beam = [&](const Vec3& at) {
             render::CinemaLight l;
             l.pos = car.body.transform_point(at) + fwd * 0.18f;
@@ -79,11 +79,13 @@ void add_car_lights(std::vector<render::CinemaLight>& out, const CarLights& car,
                 if (lamps.head[k].pos.x > lamps.head[right].pos.x) right = k;
             }
             beam(lamps.head[left].pos), beam(lamps.head[right].pos);
+            out.back().twin = true;
         } else {
             // Without two headlamps: two beams from the front of the model's bounds.
             const float y = car.bounds_min.y + (car.bounds_max.y - car.bounds_min.y) * 0.38f;
             const float x = (car.bounds_max.x - car.bounds_min.x) * 0.36f;
             beam({-x, y, car.bounds_min.z}), beam({x, y, car.bounds_min.z});
+            out.back().twin = true;
         }
     }
     // The red light behind the car: while braking at night or on a wet road, and at night a quarter of that from the

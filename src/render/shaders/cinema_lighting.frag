@@ -571,9 +571,10 @@ void main() {
             float ndl = max(dot(N_world, L), 0.0);
             float cos_outer = u.light_dir[i].w;
             bool is_headlight = (cos_outer > 0.4);
-            // Aggregate asphalt micro-roughness catches grazing headlights 40-55 m downrange even at L.y ~ 0.03.
+            // Aggregate asphalt micro-roughness catches headlights far downrange. The lamp's height is taken above the
+            // road's own plane (N.L), not world up, so road rising ahead is still lit.
             float ndl_eff = (is_road && is_headlight)
-                ? max(ndl, (do_rt_light_sh ? 0.24 : 0.15) * smoothstep(-0.02, 0.06, L.y))
+                ? max(ndl, 0.55 * smoothstep(-0.02, 0.012, dot(N_world, L)))
                 : ndl;
             if (ndl_eff <= 0.0) continue;
 
@@ -583,7 +584,7 @@ void main() {
             float spot_mult = 1.0;
             if (cos_outer > -1.5) {
                 vec3 bdir = normalize(u.light_dir[i].xyz);
-                if (is_headlight && do_rt_light_sh) {
+                if (is_headlight) {
                     float cookie = eval_headlight_cookie(-L, bdir);
                     if (cookie <= 0.002) continue;
                     // Grazing asphalt needs higher boost than vertical walls & cars (where N.L ~ 1).
@@ -593,11 +594,6 @@ void main() {
                     float cos_ang = dot(-L, bdir);
                     float spot = smoothstep(cos_outer, u.light_col[i].w, cos_ang);
                     if (spot <= 0.001) continue;
-                    if (is_headlight) {
-                        float up_excess = (-L.y) - bdir.y;
-                        spot *= (1.0 - smoothstep(0.08, 0.34, up_excess));
-                        if (spot <= 0.001) continue;
-                    }
                     spot_mult = spot;
                 }
             } else if (do_rt_light_sh && u.sun_dir_world.w > 0.5) {
@@ -605,15 +601,12 @@ void main() {
                 spot_mult = 1.05;
             }
 
-            // Realistic racing headlight throw when RT shadows are active: reaches 50 m downrange & walls without
-            // over-exposing close car bumpers into chalk white; classic curve when RT is off.
-            float att_diff = (is_headlight && do_rt_light_sh)
-                ? ((win * win) / (0.03 * d2 + 0.8 * d + 20.0)) // (flat enough to carry the road from a bumper-high lamp)
-                : (is_headlight ? (win * win) / (0.04 * d2 + 2.0 * d + 17.0) : (win * win) / (d2 + 1.5)); // (a lamp's throw, not a bulb's)
-            float att_spec = is_headlight
-                ? (do_rt_light_sh ? min((win * win) / (0.30 * d2 + 0.95 * d + 6.5), 0.75)
-                                  : min((win * win) / (d2 + 0.55), 2.2))
-                : att_diff;
+            // The headlamps' throw, the same with and without ray tracing: well past 50 m downrange without
+            // over-exposing close car bumpers into chalk white.
+            float att_diff = is_headlight
+                ? (win * win) / (0.01 * d2 + 0.8 * d + 20.0) // (flat enough to throw far down the road from a bumper-high lamp)
+                : (win * win) / (d2 + 1.5); // (a lamp's throw, not a bulb's)
+            float att_spec = is_headlight ? min((win * win) / (0.30 * d2 + 0.95 * d + 6.5), 0.75) : att_diff;
 
             // Headlight/spotlight occlusion: triangle-accurate RT visibility when enabled, else car bounding spheres.
             float occ = 1.0;
@@ -676,11 +669,11 @@ void main() {
                 if (!do_rt_light_sh) dyn_diff += diff * rad_diff;
                 dyn_spec += s_glass * (do_rt_light_sh ? 0.65 : 1.15) * rad_spec;
             } else if (is_road) {
-                float road_spec_w = do_rt_light_sh ? (u.sun_dir_view.w > 0.5 ? 1.25 : 0.38) : (u.sun_dir_view.w > 0.5 ? 1.35 : 0.40);
+                float road_spec_w = u.sun_dir_view.w > 0.5 ? 1.25 : 0.38;
                 vec3 unused_F;
                 vec3 s_road = cook_torrance_spec_area(N_world, V_world, L, rough, vec3(0.035), light_r, d, unused_F);
                 // Subtle lane-paint retroreflectivity only at mid-to-far range so close tarmac never blooms.
-                float retro = (is_headlight && do_rt_light_sh)
+                float retro = is_headlight
                     ? (pow(max(dot(V_world, L), 0.0), 18.0) * smoothstep(0.28, 0.68, max_alb) * smoothstep(8.0, 18.0, d) * 0.35)
                     : 0.0;
                 dyn_diff += (diff + albedo * retro * ndl_eff) * rad_diff;
@@ -689,7 +682,7 @@ void main() {
                 // Matte: car trim/tires/wheels and trackside concrete barriers, walls, and distance boards.
                 vec3 s_matte = cook_torrance_spec(N_world, V_world, L, max(rough, do_rt_light_sh ? 0.68 : 0.65), vec3(do_rt_light_sh ? 0.022 : 0.025));
                 // Subtle distance-sign retroreflectivity only at >= 14 m on non-car surfaces so close walls never wash out.
-                float retro = (!is_car && is_headlight && do_rt_light_sh)
+                float retro = (!is_car && is_headlight)
                     ? (pow(max(dot(V_world, L), 0.0), 20.0) * smoothstep(0.35, 0.78, max_alb) * smoothstep(12.0, 24.0, d) * 0.30)
                     : 0.0;
                 dyn_diff += (diff + albedo * retro * ndl_eff) * rad_diff;

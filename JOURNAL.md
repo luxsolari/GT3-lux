@@ -1,5 +1,38 @@
 # Journal
 
+## 2026-12-29 — Headlamp curves no longer depend on ray tracing; road floor follows the road plane (`gt4r-sky-tint`)
+
+- `cinema_lighting.frag`: headlamp cookie, falloff, road floor and road specular are the former ray-traced ones in every mode; the floor uses `dot(N_world, L)` instead of `L.y`, which had left road rising ahead dark. Headers regenerated with the pinned spirv-cross.
+- Affects this engine's own game too with ray tracing off (its lamps keep their gain and get the longer curve); not built or looked at.
+- Occlusion with tracing off: the existing car spheres, six at most.
+- Verified only through GT4 Apex-Spec on Metal. Vulkan not run.
+
+## 2026-12-28 — Night headlamp gain 16.5/15 -> 8.25/7.5 (`gt4r-sky-tint`, uncommitted)
+
+- `add_car_lights`: ray traced and not. Wet-road daytime gain (4.5) and range unchanged. Judged on scripted stills at the user's window; not driven.
+
+## 2026-12-28 — Road albedo lifted out of painted shadows (`gt4r-sky-tint`, uncommitted)
+
+- `cinema_aux.frag`: for the road class, vertex shading is scaled up to at least 0.75 luminance in the albedo the lamps and relights read; hue kept. Affects every course, night courses included.
+- Verified on the parent's stills: matches the trial at three shaded turns pixel for pixel; a daytime still is unchanged. Not timed, not driven, Vulkan not run.
+
+## 2026-12-28 — Road floor raised for ray-traced headlamps (`gt4r-sky-tint`, uncommitted)
+
+- `cinema_lighting.frag`: road `ndl_eff` floor under ray tracing 0.24 -> 0.55, its `smoothstep` upper edge 0.06 -> 0.012. Ray tracing off unchanged.
+- Verified on the parent's stills: full matches the chosen trial pixel for pixel, RT off matches the build before. Not timed, not driven, Vulkan not run.
+
+## 2026-12-28 — Ray tracing Full: one headlamp shadow ray per car (`gt4r-sky-tint`, uncommitted)
+
+- `CinemaLight::twin` marks each car's second beam (`cinema_scene.cpp`); `cinema_pass.cpp` passes a `twin_mask` in Full only; `cinema_rt_shadow.comp` casts one ray to the pair's midpoint when either beam reaches the pixel (`lamp_reaches`). Standard and Shadows still trace per lamp. A pair split across bit 31/32 or the 48 cap is traced per lamp.
+- Measured (parent's device test, M4 Max, 1728x972, Nurburgring 22:00, 6 cars, 3 runs each): GPU average 24.8-25.0 -> 14.8-14.9 ms, p99 31.1-31.6 -> 18.1-18.5 ms.
+- Four stills before/after: 830-990 pixels of 3.7M differ by more than 4% (two identical builds differ by ~440). Not checked: motion, rain, other courses, split screen, Vulkan.
+
+## 2026-12-28 — Longer headlamp throw (branch `gt4r-sky-tint`, uncommitted)
+
+- Night headlamp range 130 -> 220 m (`cinema_scene.cpp`); ray-traced diffuse falloff `0.03 d^2` -> `0.01 d^2` (`cinema_lighting.frag`). Affects every night race.
+- Tools: Homebrew glslang 16.7.0 and spirv-tools 1.4.370.0; spirv-cross must be `vulkan-sdk-1.4.363.0` (built from the parent's `build/_deps/spirv_cross-src` with `SPIRV_CROSS_CLI=ON`). Homebrew's 1.4.370.0 changes `size_t` to `uint` in 16 headers. With the pinned one all headers reproduced exactly before editing.
+- Verified: parent build and stills. `gt3r_tests` not run; Vulkan SPIR-V regenerated but not run.
+
 ## 2026-12-26 — Gloss paint was classed matte (branch `gt4r-sky-tint`)
 
 - `cinema_aux.frag`: a car pixel on the frame alpha is matte only at exactly full alpha (> 0.996), not above 0.98. Gloss paint stores GS 0x7F (253/255 = 0.992); only 0x80 (255) skips the reflection.

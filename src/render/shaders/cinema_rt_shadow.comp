@@ -55,6 +55,7 @@ layout(set = 2, binding = 0) uniform RtShadowUBO {
     vec4 light_dir[kMaxLights]; // xyz: world aim dir, w: cos_outer
     vec4 light_col[kMaxLights]; // rgb: color, w: cos_inner
     uvec4 tlas_roots;           // x: car_tlas_root, y: shadow_tlas_root (kInvalidRoot if empty)
+    uvec4 twin_mask;            // x, y: lights that are a car's second headlamp, traced with the one before
 } u;
 
 vec3 safe_inv(vec3 d) {
@@ -209,6 +210,38 @@ void make_basis(vec3 n, out vec3 t, out vec3 b) {
     vec3 up = abs(n.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     t = normalize(cross(up, n));
     b = cross(n, t);
+}
+
+// Whether light i's beam gets to a surface at all (range, facing, cone or headlamp pattern): no ray otherwise.
+bool lamp_reaches(int i, vec3 world_pos, vec3 N_world, bool is_road) {
+    float cos_outer = u.light_dir[i].w;
+    bool is_spot = (cos_outer > -1.5);
+    bool is_headlight = (cos_outer > 0.4);
+    vec3 to_l = u.light_pos[i].xyz - world_pos;
+    float range = u.light_pos[i].w;
+    float d2 = dot(to_l, to_l);
+    if (d2 >= range * range || d2 < 0.20) return false;
+    vec3 L = to_l / sqrt(d2);
+    float ndl_min = (is_road && is_headlight) ? -0.02 : 0.01;
+    if (dot(N_world, L) <= ndl_min) return false;
+    if (is_spot) {
+        vec3 bdir = normalize(u.light_dir[i].xyz);
+        float fwd = dot(-L, bdir);
+        if (is_headlight) {
+            // Exact conservative match for eval_headlight_cookie in cinema_lighting.frag:
+            // skips tracing building facades & high walls where the beam cookie is zero (no change to the result).
+            if (fwd <= 0.45) return false;
+            vec3 right = normalize(cross(bdir, vec3(0.0, 1.0, 0.0)));
+            vec3 up = cross(right, bdir);
+            vec2 cndc = vec2(dot(-L, right) / 1.35, dot(-L, up) / 0.96) / fwd;
+            if (max(abs(cndc.x), abs(cndc.y)) >= 1.02) return false;
+            float cut_y = 0.42 + max(cndc.x, 0.0) * 0.18;
+            if (cndc.y >= cut_y + 0.30) return false;
+        } else if (fwd < cos_outer - 0.06) {
+            return false;
+        }
+    }
+    return true;
 }
 
 void main() {
@@ -375,13 +408,19 @@ void main() {
             int point_rays = 0;
 
             for (int word = 0; word < 2; ++word) {
-                uint bits = (word == 0) ? lmask.x : lmask.y;
+                uint in_tile = (word == 0) ? lmask.x : lmask.y;
+                uint twins = (word == 0) ? u.twin_mask.x : u.twin_mask.y;
+                uint bits = in_tile;
                 int base_i = word * 32;
                 while (bits != 0u) {
                     int bit = findLSB(bits);
                     bits &= (bits - 1u);
                     int i = base_i + bit;
                     if (i >= n_lights) break;
+                    uint me = 1u << uint(bit);
+                    // A car's second headlamp was answered along with its first, if the tile holds both.
+                    if ((twins & me) != 0u && bit > 0 && (in_tile & (me >> 1)) != 0u) continue;
+                    uint other = (bit < 31 && i + 1 < n_lights) ? (in_tile & twins & (me << 1)) : 0u;
 
                     float cos_outer = u.light_dir[i].w;
                     bool is_spot = (cos_outer > -1.5);
@@ -390,36 +429,15 @@ void main() {
                         if (!near_car_for_lamp || point_rays >= 4) continue;
                     }
 
+                    bool reach_a = lamp_reaches(i, world_pos, N_world, is_road);
+                    bool reach_b = other != 0u && lamp_reaches(i + 1, world_pos, N_world, is_road);
+                    if (!reach_a && !reach_b) continue;
+                    if (!is_spot) ++point_rays;
+
+                    // One ray for a pair, aimed between its lamps.
                     vec3 lpos = u.light_pos[i].xyz;
-                    float range = u.light_pos[i].w;
-                    vec3 to_l = lpos - world_pos;
-                    float d2 = dot(to_l, to_l);
-                    if (d2 >= range * range || d2 < 0.20) continue;
-
-                    float d = sqrt(d2);
-                    vec3 L = to_l / d;
-                    float ndl_min = (is_road && is_headlight) ? -0.02 : 0.01;
-                    if (dot(N_world, L) <= ndl_min) continue;
-
-                    if (is_spot) {
-                        vec3 bdir = normalize(u.light_dir[i].xyz);
-                        float fwd = dot(-L, bdir);
-                        if (is_headlight) {
-                            // Exact conservative match for eval_headlight_cookie in cinema_lighting.frag:
-                            // skips tracing building facades & high walls where the beam cookie is zero (no change to the result).
-                            if (fwd <= 0.45) continue;
-                            vec3 right = normalize(cross(bdir, vec3(0.0, 1.0, 0.0)));
-                            vec3 up = cross(right, bdir);
-                            vec2 cndc = vec2(dot(-L, right) / 1.35, dot(-L, up) / 0.96) / fwd;
-                            if (max(abs(cndc.x), abs(cndc.y)) >= 1.02) continue;
-                            float cut_y = 0.42 + max(cndc.x, 0.0) * 0.18;
-                            if (cndc.y >= cut_y + 0.30) continue;
-                        } else if (fwd < cos_outer - 0.06) {
-                            continue;
-                        }
-                    } else {
-                        ++point_rays;
-                    }
+                    if (other != 0u) lpos = 0.5 * (lpos + u.light_pos[i + 1].xyz);
+                    vec3 L = normalize(lpos - world_pos);
 
                     // Soft disc jitter on the lamp face for smooth penumbra after bilateral filtering.
                     float lamp_r = is_headlight ? 0.11 : (is_spot ? 0.08 : 0.24);
@@ -440,8 +458,8 @@ void main() {
                     uint ray_root = is_headlight ? u.tlas_roots.y : u.tlas_roots.x;
                     float hit_t;
                     if (trace_shadow(l_orig, to_t / dist_t, 0.025, t_max, ray_root, hit_t)) {
-                        if (word == 0) vis_mask.x &= ~(1u << uint(bit));
-                        else           vis_mask.y &= ~(1u << uint(bit));
+                        if (word == 0) vis_mask.x &= ~(me | other);
+                        else           vis_mask.y &= ~(me | other);
                     }
                 }
             }
