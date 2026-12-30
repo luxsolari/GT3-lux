@@ -65,6 +65,10 @@
 - `DrawOptions::grade_after_cinema`: the full `post_grade` drawn over the tier3 picture instead of its mid-gray exposure.
 - Per-channel colour on top of `tint`, so GT4R can colour everything but the sky by time of day. Items with it leave the fast pipeline.
 - Verified: Release `gt3r_tests` without a disc, 0 failures, 373 skipped. No test covers the new field.
+## 2026-12-26 — The GT4 fork is now GT4 Apex-Spec
+
+- GT4-lux is renamed GT4 Apex-Spec; this fork stays its engine. Only the README note changed here.
+- Left as written: upstream docs and comments about upstream's GT4 Revisited, the attribution strings and `GT3R_UPSTREAM`.
 
 ## 2026-12-25 — Merge upstream GT3 Revisited through 628077a
 

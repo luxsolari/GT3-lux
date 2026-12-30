@@ -1,5 +1,8 @@
 # GT3 Revisited
 
+> This is a fork of [GT3 Revisited](https://github.com/matt-pulsipher/GT3-revisited), kept as the engine for
+> [GT4 Apex-Spec](https://github.com/luxsolari/GT4-Apex-Spec), a native port of Gran Turismo 4.
+
 An open-source reimplementation of the *Gran Turismo 3 A-Spec* engine for
 modern platforms: **Windows, macOS, Linux, Android, iOS, Meta Quest and PC VR**.
 
