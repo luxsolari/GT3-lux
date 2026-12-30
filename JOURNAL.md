@@ -1,5 +1,13 @@
 # Journal
 
+## 2026-12-30 — Close-range tail-lights; grain in headlamp shadows
+
+- Grain: the random 3.5-6 m reach of shadows behind the view stippled (RT shadow rays are not smoothed over time). Fixed 5 m now. A 2x2 pattern still showed as a mesh.
+- Tail-lights: a headlamp glint on the lens washed it white up close. Glint on cars within 12-32 m is capped with min(), per headlamp. Subtracting a share instead drew black holes: the glint overflows.
+- Verified: stills; close range simulated by scaling headlamp distance on cars by 0.3 (temporary). RT off forced by a temporary switch: its headlamp shadows are smooth.
+- Measured, 16 cars at the Nurburgring, RT off: shadows 0.22 ms GPU by day, about 0.07 at night; all passes 3.61 / 3.74 ms (RT on 4.64 / 8.39).
+- Open: the S14 Silvia '93 (`s14_silvia_qs_aero_93`) has faint tail lamps of its own.
+
 ## 2026-12-30 — Night playtest fixes: wheels, shadows from behind, tail-lights, dusk jump
 
 - White wheels without full car detail: far-level meshes draw their own tyres untextured and pre-lit; the G-buffer ignored vertex colour on cars.

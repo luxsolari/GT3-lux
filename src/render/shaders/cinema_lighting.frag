@@ -652,7 +652,7 @@ void main() {
             }
 
             float m = spot_mult * occ;
-            vec3 diff_before = dyn_diff;
+            vec3 diff_before = dyn_diff, spec_before = dyn_spec;
             vec3 rad_diff = u.light_col[i].rgb * (att_diff * m);
             vec3 rad_spec = u.light_col[i].rgb * (att_spec * m);
             // The lamp's radius (m): headlights 0.14, other spots 0.10, point lights (streetlamps) 0.28.
@@ -695,7 +695,13 @@ void main() {
                 dyn_diff += (diff + albedo * retro * ndl_eff) * rad_diff;
                 dyn_spec += s_matte * (do_rt_light_sh ? 0.18 : 0.22) * rad_diff;
             }
-            if (is_car && is_headlight) car_head += dyn_diff - diff_before;
+            if (is_car && is_headlight) {
+                car_head += dyn_diff - diff_before;
+                // Its glint on a car up close: closer in, a white spot on the lens hid the lamp. A min of the sum, not a
+                // share taken back: a mirror-sharp glint overflows, and infinity minus infinity drew black holes.
+                float near_car = 1.0 - smoothstep(12.0, 32.0, distance(world_pos, eye_world));
+                dyn_spec = min(dyn_spec, spec_before + vec3(mix(64.0, 0.03, near_car)));
+            }
             }
         }
         if (do_rt_light_sh) {
