@@ -1777,7 +1777,8 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer*& cmd, SDL_GPUTexture* s
     const bool do_tier3 = ci.tier3;
     const bool do_tier4 = ci.tier4 && ci.volumetric_spray && ensure_spray();
     const bool do_pbr = do_tier3 && ci.pbr;
-    const bool do_shadows = do_tier3 && ci.shadows && !ci.night_course;
+    const float night = ci.night_course ? 1.0f : std::clamp(ci.night, 0.0f, 1.0f);
+    const bool do_shadows = do_tier3 && ci.shadows && night < 1.0f;
     const bool do_dyn_lights = do_tier3 && ci.dyn_lights && ci.lights && !ci.lights->empty();
     const bool do_ssgi = do_tier3 && ci.ssgi;
     const bool need_aux = ci.needs_aux();
@@ -1881,9 +1882,13 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer*& cmd, SDL_GPUTexture* s
 
     // The sun's direction: the course's shadow direction when it has one (ci.shadow_dir), so the car shadows fall
     // the same way as the shadows baked into the course; else the light direction.
-    Vec3 sun_w = ci.has_shadow_dir && length(ci.shadow_dir) > 1e-4f
-                     ? normalize(ci.shadow_dir)
-                     : (length(opt.light_dir) > 1e-4f ? normalize(opt.light_dir) : Vec3{0.4f, 0.8f, 0.4f});
+    const Vec3 lit_dir = length(opt.light_dir) > 1e-4f ? normalize(opt.light_dir) : Vec3{0.4f, 0.8f, 0.4f};
+    Vec3 sun_w = lit_dir;
+    if (ci.has_shadow_dir && length(ci.shadow_dir) > 1e-4f) { // (turned to the light direction as night comes on)
+        const Vec3 cast = normalize(ci.shadow_dir);
+        const Vec3 mixed{std::lerp(cast.x, lit_dir.x, night), std::lerp(cast.y, lit_dir.y, night), std::lerp(cast.z, lit_dir.z, night)};
+        sun_w = length(mixed) > 1e-4f ? normalize(mixed) : lit_dir;
+    }
     if (sun_w.y < 0.14f) sun_w = normalize(Vec3{sun_w.x, 0.14f, sun_w.z});
     Vec3 sun_v{view.at(0, 0) * sun_w.x + view.at(0, 1) * sun_w.y + view.at(0, 2) * sun_w.z,
                view.at(1, 0) * sun_w.x + view.at(1, 1) * sun_w.y + view.at(1, 2) * sun_w.z,
@@ -1911,9 +1916,9 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer*& cmd, SDL_GPUTexture* s
     const float amb_lum = 0.2126f * s2l(opt.light_ambient[0]) * ci.sky_scale[0] + 0.7152f * s2l(opt.light_ambient[1]) * ci.sky_scale[1] +
                           0.0722f * s2l(opt.light_ambient[2]) * ci.sky_scale[2];
     const float sun_ratio = sun_lum / std::max(sun_lum + amb_lum, 0.05f);
-    const float sun_strength = ci.night_course ? 0.18f : std::clamp(sun_lum * 1.15f, 0.25f, 1.35f);
+    const float sun_strength = std::lerp(std::clamp(sun_lum * 1.15f, 0.25f, 1.35f), 0.18f, night);
     const float shadow_strength = do_shadows
-        ? std::clamp(0.58f + 0.28f * sun_ratio, 0.60f, 0.80f) * (ci.wet_road ? 0.80f : 1.0f)
+        ? std::clamp(0.58f + 0.28f * sun_ratio, 0.60f, 0.80f) * (ci.wet_road ? 0.80f : 1.0f) * (1.0f - night)
         : 0.0f;
     const float sun_softness = ci.wet_road ? 1.50f : std::clamp(1.48f - 0.68f * sun_ratio, 0.90f, 1.45f);
     SDL_GPUTexture* depth_b = aux_depth_ ? aux_depth_ : dummy_black_;
@@ -2020,7 +2025,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer*& cmd, SDL_GPUTexture* s
         ru.sun_color[0] = std::max(s2l(opt.light_diffuse[0]), 0.14f) * ci.sun_scale[0];
         ru.sun_color[1] = std::max(s2l(opt.light_diffuse[1]), 0.12f) * ci.sun_scale[1];
         ru.sun_color[2] = std::max(s2l(opt.light_diffuse[2]), 0.10f) * ci.sun_scale[2];
-        ru.sun_color[3] = ci.night_course ? 1.0f : 0.0f;
+        ru.sun_color[3] = night;
         ru.sky_color[0] = s2l(opt.env_sky[0]) * ci.sky_scale[0];
         ru.sky_color[1] = s2l(opt.env_sky[1]) * ci.sky_scale[1];
         ru.sky_color[2] = s2l(opt.env_sky[2]) * ci.sky_scale[2];
@@ -2305,7 +2310,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer*& cmd, SDL_GPUTexture* s
         u.sun_dir_world[0] = sun_w.x;
         u.sun_dir_world[1] = sun_w.y;
         u.sun_dir_world[2] = sun_w.z;
-        u.sun_dir_world[3] = ci.night_course ? 1.0f : 0.0f;
+        u.sun_dir_world[3] = night;
         u.sun_dir_view[0] = sun_v.x;
         u.sun_dir_view[1] = sun_v.y;
         u.sun_dir_view[2] = sun_v.z;
@@ -2800,7 +2805,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer*& cmd, SDL_GPUTexture* s
         ru.horizon_col[0] = s2l(opt.env_ground[0]) * ci.sky_scale[0];
         ru.horizon_col[1] = s2l(opt.env_ground[1]) * ci.sky_scale[1];
         ru.horizon_col[2] = s2l(opt.env_ground[2]) * ci.sky_scale[2];
-        ru.horizon_col[3] = ci.night_course ? 1.0f : 0.0f;
+        ru.horizon_col[3] = night;
 
         const int nl = do_dyn_lights ? pack_lights(ru) : 0;
         ru.sun_dir[3] = float(nl);
@@ -3024,9 +3029,9 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer*& cmd, SDL_GPUTexture* s
             u.params[0] = float(i);
             // The threshold. tier3: at night 0.88, so signs, street lamps and windows bloom; by day 1.45 (knee 0.25,
             // onset 1.20), above sunlit paint and sky, so only lamps and sun glints bloom.
-            u.params[1] = do_tier3 ? (ci.night_course ? 0.88f : 1.45f) : (ci.night_course ? 0.78f : 0.96f);
-            u.params[2] = do_tier3 ? (ci.night_course ? 0.30f : 0.25f) : 0.22f;
-            u.params[3] = do_tier3 ? (ci.night_course ? 0.65f : 0.0f) : (ci.night_course ? 1.8f : 0.45f);
+            u.params[1] = do_tier3 ? std::lerp(1.45f, 0.88f, night) : std::lerp(0.96f, 0.78f, night);
+            u.params[2] = do_tier3 ? std::lerp(0.25f, 0.30f, night) : 0.22f;
+            u.params[3] = do_tier3 ? std::lerp(0.0f, 0.65f, night) : std::lerp(0.45f, 1.8f, night);
             SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof(u));
             SDL_DrawGPUPrimitives(p, 3, 1, 0, 0);
             SDL_EndGPURenderPass(p);
@@ -3034,7 +3039,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer*& cmd, SDL_GPUTexture* s
 
         if (active_mips > 1) {
             // The scatter: tighter by day, wider at night.
-            const float hdr_scatter = ci.night_course ? 0.86f : 0.68f;
+            const float hdr_scatter = std::lerp(0.68f, 0.86f, night);
             for (int i = active_mips - 1; i >= 1; --i) {
                 SDL_GPUTexture* lo_tex = (i == active_mips - 1) ? bloom_[i] : bloom_up_[i];
                 SDL_GPUTexture* hi_tex = bloom_[i - 1];
@@ -3096,7 +3101,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer*& cmd, SDL_GPUTexture* s
         aeu.params[0] = std::clamp(ci.frame_dt, 1.0f / 240.0f, 0.1f);
         aeu.params[1] = ref_ev;
         aeu.params[2] = autoexp_initialized_ ? 0.0f : 1.0f;
-        aeu.params[3] = ci.night_course ? 1.0f : 0.0f;
+        aeu.params[3] = night;
         SDL_PushGPUComputeUniformData(cmd, 0, &aeu, sizeof(aeu));
         SDL_DispatchGPUCompute(cp, 1, 1, 1);
         SDL_EndGPUComputePass(cp);
@@ -3130,8 +3135,8 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer*& cmd, SDL_GPUTexture* s
         u.weights[1] = do_ssgi ? 0.55f : 0.0f;
         // The bloom's weight, divided by the mip count so it does not change with the resolution; stronger at night.
         const float mip_norm = 1.0f / float(std::max(active_mips, 1));
-        const float tier3_bloom_gain = ci.night_course ? (do_bloom ? 1.15f : 0.90f) : (do_bloom ? 0.65f : 0.45f);
-        u.weights[2] = do_tier3 ? (tier3_bloom_gain * mip_norm) : (do_bloom ? (ci.night_course ? 0.26f : 0.18f) : 0.0f);
+        const float tier3_bloom_gain = std::lerp(do_bloom ? 0.65f : 0.45f, do_bloom ? 1.15f : 0.90f, night);
+        u.weights[2] = do_tier3 ? (tier3_bloom_gain * mip_norm) : (do_bloom ? std::lerp(0.18f, 0.26f, night) : 0.0f);
         u.weights[3] = do_tonemap ? 1.0f : 0.0f;
         u.params[0] = do_tier3 ? 1.0f : 0.0f;
         u.params[1] = hdr_exposure;

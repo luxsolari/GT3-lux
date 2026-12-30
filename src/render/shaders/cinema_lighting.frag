@@ -25,7 +25,7 @@ layout(set = 3, binding = 0) uniform LightingUBO {
     mat4 proj;
     vec4 sh_info;       // xy: inv half-res shadow texel size (1/hw, 1/hh), z: car_occ count, w: night_dim (0 = none)
     vec4 proj_info;     // x: tan_x, y: tan_y, z: sun_strength, w: shadow_strength
-    vec4 sun_dir_world; // xyz: normalized toward sun (world), w: night_factor (0=day, 1=night)
+    vec4 sun_dir_world; // xyz: normalized toward sun (world), w: night amount (0=day, 1=night, between at dawn and dusk)
     vec4 sun_dir_view;  // xyz: normalized toward sun (view), w: wet_road (0 or 1)
     vec4 sun_color;     // rgb: linear sun radiance, w: has_env_cube (0 or 1)
     vec4 sky_color;     // rgb: linear sky dome zenith color, w: light_count
@@ -302,11 +302,11 @@ void main() {
     // At night, the bright cores of streetlamps and neon signs in the scenery and sky (class < 0.25) lifted above 1.
     // Not cars (cinema_emissive lights their lamps) and not the road.
     // Not where a day course is darkened to night (night_dim): its bright texels are painted walls and signs, not lamps.
-    if (u.flags.x > 0.5 && u.sun_dir_world.w > 0.5 && u.sh_info.w <= 0.0 && vm.w < 0.25) {
+    if (u.flags.x > 0.5 && u.sun_dir_world.w > 0.0 && u.sh_info.w <= 0.0 && vm.w < 0.25) {
         float mx = max(max(base_raw.r, base_raw.g), base_raw.b);
         if (mx > 0.68) {
             float core = smoothstep(0.68, 1.0, mx);
-            base_lin *= (1.0 + 2.2 * core * core);
+            base_lin *= (1.0 + 2.2 * core * core * u.sun_dir_world.w);
         }
     }
 
@@ -323,10 +323,10 @@ void main() {
 
     // Sky pixels (depth >= 3500): by day, the sun's glow around it.
     if (depth <= 0.05 || depth >= 3500.0) {
-        if (u.flags.w > 0.5 && u.sun_dir_world.w < 0.5) {
+        if (u.flags.w > 0.5 && u.sun_dir_world.w < 1.0) {
             float sun_dot = max(dot(view_ray, sun_v), 0.0);
             float mie = pow(sun_dot, 48.0) * 0.25 + pow(sun_dot, 256.0) * 2.0;
-            hdr += u.sun_color.rgb * mie * u.proj_info.z;
+            hdr += u.sun_color.rgb * mie * u.proj_info.z * (1.0 - u.sun_dir_world.w);
         }
         o_hdr = vec4(hdr, base_raw.a);
         return;
@@ -445,28 +445,30 @@ void main() {
             hdr += sun_spec;
 
             vec3 env_col = vec3(0.0);
-            bool has_refl = false;
-            if (u.sun_color.w > 0.5) {
+            float refl_w = 0.0; // how far the coat takes the reflection: by day only where a ray hit
+            if (u.sun_color.w > 0.0) {
                 vec3 R = reflect(-V_world, N_world);
                 env_col = srgb_to_lin(texture(u_env, R).rgb);
                 // Bright texels in the cube lifted: strongly at night (neon, streetlamps), a little by day.
                 float env_lum = max(max(env_col.r, env_col.g), env_col.b);
-                float lift_k = (u.sun_dir_world.w > 0.5) ? 2.6 : 0.65;
+                float lift_k = mix(0.65, 2.6, u.sun_dir_world.w);
                 float hdr_lift = 1.0 + lift_k * pow(smoothstep(0.72, 1.0, env_lum), 2.2);
                 env_col *= hdr_lift;
-                has_refl = true;
+                refl_w = u.sun_color.w;
             }
             float rt_hit_w = 0.0;
             if (do_rt_refl) {
                 vec4 rtr = sample_rt_refl_bilat(v_uv, depth, N_view);
                 rt_hit_w = clamp(rtr.a, 0.0, 1.0);
-                env_col = has_refl ? mix(env_col, rtr.rgb, rt_hit_w) : (rtr.rgb * rt_hit_w);
-                has_refl = has_refl || (rt_hit_w > 0.001);
+                if (rt_hit_w > 0.001) {
+                    env_col = mix(env_col * refl_w, rtr.rgb, rt_hit_w);
+                    refl_w = 1.0;
+                }
             }
-            if (has_refl) {
+            if (refl_w > 0.0) {
                 // A clear coat over the paint (IOR 1.5): it reflects a few percent head-on and nearly everything at a
                 // glancing angle, by day as by night, and what it reflects does not reach the paint beneath.
-                float fres = (0.04 + 0.96 * pow(1.0 - ndv, 5.0)) * coat_w;
+                float fres = (0.04 + 0.96 * pow(1.0 - ndv, 5.0)) * coat_w * refl_w;
                 hdr *= 1.0 - fres;
                 hdr += env_col * fres * mix(0.65, 1.0, sun_vis);
             }
@@ -478,7 +480,7 @@ void main() {
             if (g_lum > g_knee) g_rad *= (g_knee + (rt_on ? 1.1 : 1.2) * log2(1.0 + (g_lum - g_knee) * 0.35)) / max(g_lum, 1e-5);
             hdr += g_rad;
             // A window: two faces of glass reflect about 8 % head-on, the sky and the surroundings where no ray hit.
-            vec3 refl = u.sun_color.w > 0.5 ? srgb_to_lin(texture(u_env, reflect(-V_world, N_world)).rgb) : vec3(0.0);
+            vec3 refl = u.sun_color.w > 0.0 ? srgb_to_lin(texture(u_env, reflect(-V_world, N_world)).rgb) * u.sun_color.w : vec3(0.0);
             if (do_rt_refl) {
                 vec4 rtr = sample_rt_refl_bilat(v_uv, depth, N_view);
                 refl = mix(refl, rtr.rgb, clamp(rtr.a, 0.0, 1.0));
@@ -597,9 +599,9 @@ void main() {
                     if (spot <= 0.001) continue;
                     spot_mult = spot;
                 }
-            } else if (do_rt_light_sh && u.sun_dir_world.w > 0.5) {
+            } else if (do_rt_light_sh) {
                 // Balanced overhead streetlamp pools on top of native night lighting (no over-driving).
-                spot_mult = 1.05;
+                spot_mult = mix(1.0, 1.05, u.sun_dir_world.w);
             }
 
             // The headlamps' throw, the same with and without ray tracing: well past 50 m downrange without

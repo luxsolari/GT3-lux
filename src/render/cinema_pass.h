@@ -131,6 +131,9 @@ struct CinemaOptions {
     // Scene metadata
     bool wet_road = false;
     bool night_course = false;
+    // How far a course whose hour moves has turned to night (0 to 1), blended rather than switched: sun, shadows, the
+    // cars' reflections and the post settings. night_course set counts as 1.
+    float night = 0.0f;
     // Factors (linear light) on the sun's and on the sky's and ambient light this pass works with: a game whose
     // time of day darkens the course's daytime values. 1: the course's own.
     float sun_scale[3] = {1.0f, 1.0f, 1.0f};

@@ -271,18 +271,18 @@ vec3 shade_bounce(HitInfo h, vec3 r_orig, vec3 r_dir) {
     uint tflags = tri.n12_aux.z;
     bool is_car = (inst.meta.z & kRtInstIsCar) != 0u;
     bool is_unlit = (tflags & kRtTriUnlitCourse) != 0u;
-    bool is_night = u.sun_color.w > 0.5;
+    float night = u.sun_color.w; // 0 day, 1 night
 
     vec3 alb = srgb_to_lin(col_r.rgb);
     if (is_car) alb *= clamp(inst.tint_lamp.rgb, vec3(0.08), vec3(2.0));
 
     vec3 emit = vec3(0.0);
     if ((tflags & kRtTriBrakeLamp) != 0u) {
-        float lk = max(inst.tint_lamp.a, is_night ? 0.25 : 0.0);
+        float lk = max(inst.tint_lamp.a, 0.25 * night);
         emit = srgb_to_lin(emit_b.rgb) * (emit_b.a * 11.0 * lk);
-    } else if (is_unlit && is_night && emit_b.a > 0.01) {
+    } else if (is_unlit && night > 0.0 && emit_b.a > 0.01) {
         // Glowing night signs, amber chevron boards, neon & illuminated storefronts act as real area light bounce!
-        emit = srgb_to_lin(emit_b.rgb) * (emit_b.a * 9.0);
+        emit = srgb_to_lin(emit_b.rgb) * (emit_b.a * 9.0 * night);
     } else if (!is_unlit && emit_b.a > 0.01) {
         emit = srgb_to_lin(emit_b.rgb) * (emit_b.a * 6.0);
     }
@@ -290,7 +290,7 @@ vec3 shade_bounce(HitInfo h, vec3 r_orig, vec3 r_dir) {
     vec3 sun_w = normalize(u.sun_dir_world.xyz);
     vec3 rad;
     if (is_unlit && !is_car) {
-        rad = alb * (is_night ? 0.45 : 0.70) + emit;
+        rad = alb * mix(0.70, 0.45, night) + emit;
     } else {
         float ndl = max(dot(hit_N, sun_w), 0.0);
         vec3 hemi = mix(u.horizon_color.rgb, u.sky_color.rgb, clamp(hit_N.y * 0.5 + 0.5, 0.0, 1.0));
@@ -299,7 +299,7 @@ vec3 shade_bounce(HitInfo h, vec3 r_orig, vec3 r_dir) {
 
     // Add nearby car headlight/taillight bounce onto the hit surface (car lights come first in u.light_pos).
     int n_lights = min(int(u.extra.z + 0.5), 12);
-    if (n_lights > 0 && (is_night || u.sky_color.w > 0.5)) {
+    if (n_lights > 0 && (night > 0.0 || u.sky_color.w > 0.5)) {
         for (int i = 0; i < 12; ++i) {
             if (i >= n_lights) break;
             vec3 to_l = u.light_pos[i].xyz - hit_pos;
@@ -319,7 +319,7 @@ vec3 shade_bounce(HitInfo h, vec3 r_orig, vec3 r_dir) {
             }
             float rr = d / range;
             float win = clamp(1.0 - rr * rr, 0.0, 1.0);
-            rad += alb * u.light_col[i].rgb * (ndl * (win * win) / (d2 + 2.5) * spot * 0.45);
+            rad += alb * u.light_col[i].rgb * (ndl * (win * win) / (d2 + 2.5) * spot * 0.45 * (u.sky_color.w > 0.5 ? 1.0 : night));
         }
     }
 
@@ -400,7 +400,7 @@ void main() {
 
     float dist_ao_fade = 1.0 - smoothstep(85.0, 140.0, depth);
     float ao = mix(1.0, clamp(1.0 - (occ_sum / float(kRays)) * 0.92, 0.14, 1.0), dist_ao_fade);
-    float gi_gain = (u.sun_color.w > 0.5) ? 0.50 : 0.48;
+    float gi_gain = mix(0.48, 0.50, u.sun_color.w);
     vec3 gi = (gi_sum / float(kRays)) * surf_alb * (gi_gain * dist_ao_fade);
 
     imageStore(o_ao, px, vec4(ao, ao, ao, 1.0));

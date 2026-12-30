@@ -371,7 +371,7 @@ vec3 shade_hit(HitInfo h, vec3 r_orig, vec3 r_dir) {
     uint tflags = tri.n12_aux.z;
     bool is_car = (inst.meta.z & kRtInstIsCar) != 0u;
     bool is_unlit = (tflags & kRtTriUnlitCourse) != 0u;
-    bool is_night = u.sun_color.w > 0.5;
+    float night = u.sun_color.w; // 0 day, 1 night
 
     vec3 alb = srgb_to_lin(col_r.rgb);
     if (is_car) {
@@ -381,12 +381,12 @@ vec3 shade_hit(HitInfo h, vec3 r_orig, vec3 r_dir) {
     vec3 emit = vec3(0.0);
     if ((tflags & kRtTriBrakeLamp) != 0u) {
         // Dynamic glowing brake/tail lamps in reflections!
-        float lk = max(inst.tint_lamp.a, is_night ? 0.30 : 0.0);
+        float lk = max(inst.tint_lamp.a, 0.30 * night);
         emit = srgb_to_lin(emit_b.rgb) * (emit_b.a * 12.5 * lk);
     } else if (is_unlit) {
-        if (is_night && emit_b.a > 0.01) {
+        if (night > 0.0 && emit_b.a > 0.01) {
             // Night neon signs, glowing chevron boards, illuminated storefronts, and tunnel ceiling lights.
-            emit = srgb_to_lin(emit_b.rgb) * (emit_b.a * 9.5);
+            emit = srgb_to_lin(emit_b.rgb) * (emit_b.a * 9.5 * night);
         }
     } else if (emit_b.a > 0.01) {
         emit = srgb_to_lin(emit_b.rgb) * (emit_b.a * 7.5);
@@ -398,7 +398,7 @@ vec3 shade_hit(HitInfo h, vec3 r_orig, vec3 r_dir) {
 
     vec3 rad;
     float sun_vis = 1.0;
-    if (u.extra.w > 0.5 && !is_night && u.rt_extra.z != 0u && u.rt_extra.x != kInvalidRoot) {
+    if (u.extra.w > 0.5 && night < 1.0 && u.rt_extra.z != 0u && u.rt_extra.x != kInvalidRoot) {
         float ndl_check = dot(hit_N, sun_w);
         if (ndl_check > 0.04) {
             if (trace_car_shadow(hit_pos + hit_N * 0.04, sun_w, 0.02, 24.0, u.rt_extra.x)) {
@@ -408,11 +408,11 @@ vec3 shade_hit(HitInfo h, vec3 r_orig, vec3 r_dir) {
     }
     if (is_unlit && !is_car) {
         // The course's vertex colors hold its lighting already; only the cars' shadows go onto the reflected road and walls.
-        rad = alb * (is_night ? 0.85 : (1.05 * mix(0.42, 1.0, sun_vis))) + emit;
+        rad = alb * mix(1.05 * mix(0.42, 1.0, sun_vis), 0.85, night) + emit;
     } else {
         float ndl = max(dot(hit_N, sun_w), 0.0);
         vec3 direct = u.sun_color.rgb * (ndl * sun_str * 0.90 * mix(0.18, 1.0, sun_vis));
-        vec3 ambient = hemi * (is_night ? 0.28 : 0.60);
+        vec3 ambient = hemi * mix(0.60, 0.28, night);
         rad = alb * (ambient + direct) + emit;
         if ((tflags & kRtTriCarPaint) != 0u) {
             float fres = 0.04 + 0.35 * pow(1.0 - max(dot(hit_N, -r_dir), 0.0), 4.0);
@@ -422,7 +422,7 @@ vec3 shade_hit(HitInfo h, vec3 r_orig, vec3 r_dir) {
 
     // Dynamic headlight / taillight illumination on the reflected surface (car lights come first in u.light_pos).
     int n_lights = min(int(u.extra.z + 0.5), 16);
-    if (n_lights > 0 && (is_night || u.sky_color.w > 0.5)) {
+    if (n_lights > 0 && (night > 0.0 || u.sky_color.w > 0.5)) {
         vec3 dyn = vec3(0.0);
         for (int i = 0; i < 16; ++i) {
             if (i >= n_lights) break;
@@ -446,7 +446,7 @@ vec3 shade_hit(HitInfo h, vec3 r_orig, vec3 r_dir) {
             float att = (win * win) / (d2 + 2.0);
             dyn += alb * u.light_col[i].rgb * (ndl * att * spot * 0.35);
         }
-        rad += dyn;
+        rad += dyn * (u.sky_color.w > 0.5 ? 1.0 : night);
     }
 
     // Respect Cadillac HDR rolloff so reflected bright surfaces never blow out bloom.

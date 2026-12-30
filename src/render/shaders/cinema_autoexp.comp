@@ -10,7 +10,7 @@ layout(set = 0, binding = 0) uniform sampler2D u_hdr;
 layout(set = 1, binding = 0, rgba32f) uniform image2D u_state; // 1x1, kept: (long_ev, short_ev, gain, initialized)
 
 layout(set = 2, binding = 0) uniform AutoExpUniforms {
-    vec4 params; // x: dt (seconds), y: the course's reference EV, z: 1 = reset, w: 1 = night course
+    vec4 params; // x: dt (seconds), y: the course's reference EV, z: 1 = reset, w: night amount, 0 to 1
 } u;
 
 shared float s_log[256];
@@ -84,7 +84,7 @@ void main() {
 
         // The gain, from the fast EV against the reference: about 1 on an evenly lit open track, up to +0.75 EV
         // (1.68x) in a tunnel or deep shade (+0.25 EV on night courses), down to -0.35 EV (0.78x) in bright sun.
-        float max_lift = (u.params.w > 0.5) ? 0.25 : 0.75;
+        float max_lift = mix(0.75, 0.25, u.params.w);
         float delta_ev = clamp((ref_ev - short_ev) * 0.58, -0.35, max_lift);
         float gain = exp2(delta_ev);
 
