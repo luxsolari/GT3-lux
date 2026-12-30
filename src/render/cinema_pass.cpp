@@ -2732,7 +2732,6 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* sr
         ru.sun_color[0] = std::max(s2l(opt.light_diffuse[0]), 0.14f) * ci.sun_scale[0] * sun_strength;
         ru.sun_color[1] = std::max(s2l(opt.light_diffuse[1]), 0.12f) * ci.sun_scale[1] * sun_strength;
         ru.sun_color[2] = std::max(s2l(opt.light_diffuse[2]), 0.10f) * ci.sun_scale[2] * sun_strength;
-        ru.sun_color[3] = spray_time_;
         ru.sky_color[0] = s2l(opt.env_sky[0]) * ci.sky_scale[0];
         ru.sky_color[1] = s2l(opt.env_sky[1]) * ci.sky_scale[1];
         ru.sky_color[2] = s2l(opt.env_sky[2]) * ci.sky_scale[2];
