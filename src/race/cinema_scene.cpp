@@ -58,8 +58,8 @@ void add_car_lights(std::vector<render::CinemaLight>& out, const CarLights& car,
     const CarLampSet empty;
     const CarLampSet& lamps = car.lamps ? *car.lamps : empty;
     if ((night || (wet_road && car.lamps_on)) && out.size() + 2 <= max) {
-        const float gain = night ? (car.ray_traced ? 8.25f : 7.5f) : 4.5f;
-        const float range = night ? 220.0f : 16.0f; // (a high beam's reach at night)
+        const float gain = night ? (car.ray_traced ? 7.0f : 6.4f) : 4.5f;
+        const float range = night ? 180.0f : 16.0f; // (a high beam's reach at night)
         auto beam = [&](const Vec3& at) {
             render::CinemaLight l;
             l.pos = car.body.transform_point(at) + fwd * 0.18f;

@@ -23,7 +23,7 @@ const int kMaxLights = 48;
 layout(set = 3, binding = 0) uniform LightingUBO {
     mat4 inv_view;
     mat4 proj;
-    vec4 sh_info;       // xy: inv half-res shadow texel size (1/hw, 1/hh), z: car_occ count, w: unused
+    vec4 sh_info;       // xy: inv half-res shadow texel size (1/hw, 1/hh), z: car_occ count, w: night_dim (0 = none)
     vec4 proj_info;     // x: tan_x, y: tan_y, z: sun_strength, w: shadow_strength
     vec4 sun_dir_world; // xyz: normalized toward sun (world), w: night_factor (0=day, 1=night)
     vec4 sun_dir_view;  // xyz: normalized toward sun (view), w: wet_road (0 or 1)
@@ -172,8 +172,8 @@ float eval_headlight_cookie(vec3 neg_L, vec3 bdir) {
     if (fwd <= 0.45) return 0.0;
     vec3 right = normalize(cross(bdir, vec3(0.0, 1.0, 0.0)));
     vec3 up = cross(right, bdir);
-    // Project onto a virtual beam plane: about 53 degrees to each side, 44 up and down.
-    vec2 ndc = vec2(dot(neg_L, right) / 1.35, dot(neg_L, up) / 0.96) / fwd;
+    // Project onto a virtual beam plane: about 49 degrees to each side, 44 up and down.
+    vec2 ndc = vec2(dot(neg_L, right) / 1.15, dot(neg_L, up) / 0.96) / fwd;
     float edge = smoothstep(1.0, 0.45, max(abs(ndc.x), abs(ndc.y)));
     if (edge <= 0.001) return 0.0;
 
@@ -305,7 +305,8 @@ void main() {
 
     // At night, the bright cores of streetlamps and neon signs in the scenery and sky (class < 0.25) lifted above 1.
     // Not cars (cinema_emissive lights their lamps) and not the road.
-    if (u.flags.x > 0.5 && u.sun_dir_world.w > 0.5 && vm.w < 0.25) {
+    // Not where a day course is darkened to night (night_dim): its bright texels are painted walls and signs, not lamps.
+    if (u.flags.x > 0.5 && u.sun_dir_world.w > 0.5 && u.sh_info.w <= 0.0 && vm.w < 0.25) {
         float mx = max(max(base_raw.r, base_raw.g), base_raw.b);
         if (mx > 0.68) {
             float core = smoothstep(0.68, 1.0, mx);
@@ -501,6 +502,10 @@ void main() {
             }
         }
     }
+
+    // The unlit picture taken down before the lamps add their light, so a day course darkened to night is dark where
+    // no lamp reaches and the lamps keep their strength. Sky pixels have returned above.
+    hdr *= 1.0 - clamp(u.sh_info.w, 0.0, 1.0);
 
     // 4. Up to 48 point and spot lights (those in this pixel's tile):
     //    - car paint: clearcoat over a colored metallic base

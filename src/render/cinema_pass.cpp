@@ -2251,7 +2251,7 @@ void CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* src_color, SD
         u.sh_info[0] = 1.0f / float(rt_active ? rt_shadow_w : hw);
         u.sh_info[1] = 1.0f / float(rt_active ? rt_shadow_h : hh);
         u.sh_info[2] = float(n_cars_occ);
-        u.sh_info[3] = 0.0f;
+        u.sh_info[3] = ci.night_dim;
         u.rt_info[0] = rt_active ? float(rt_mode) : 0.0f;
         u.rt_info[1] = 1.0f / float(rt_shadow_w);
         u.rt_info[2] = 1.0f / float(rt_shadow_h);

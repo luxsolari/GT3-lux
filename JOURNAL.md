@@ -1,5 +1,12 @@
 # Journal
 
+## 2026-12-29 — Night dimming before the lamps, trimmed headlamps, output dither (`claude/night-tuning`, uncommitted)
+
+- `CinemaPassOptions::night_dim` (in `sh_info.w`): takes that share of the unlit picture away before the dynamic lights; also skips the night boost of bright scenery texels. Default 0, no change.
+- Headlamps: cookie half-width 1.35 -> 1.15, gain 8.25/7.5 -> 7.0/6.4, night range 220 -> 180 m.
+- `cinema_composite.frag`: +/- one step dither before the 8-bit write (every full-lighting picture, day too).
+- Headers regenerated on Windows with glslang 16.6.0, spirv-cross and spirv-opt `vulkan-sdk-1.4.363.0`; unedited sources reproduced exactly first. Metal not built.
+
 ## 2026-12-29 — Headlamp curves no longer depend on ray tracing; road floor follows the road plane (`gt4r-sky-tint`)
 
 - `cinema_lighting.frag`: headlamp cookie, falloff, road floor and road specular are the former ray-traced ones in every mode; the floor uses `dot(N_world, L)` instead of `L.y`, which had left road rising ahead dark. Headers regenerated with the pinned spirv-cross.
