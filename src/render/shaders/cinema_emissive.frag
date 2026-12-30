@@ -35,7 +35,7 @@ void main() {
         vec3 base = max(t.rgb * v_color.rgb * u.params.x, vec3(0.0));
         float a = clamp(t.a * v_color.a * u.params.y, 0.0, 1.0);
         vec3 hdr = pow(base, vec3(2.2)) * (5.5 * a);
-        o_hdr = vec4(hdr, 0.0);
+        o_hdr = vec4(hdr, 0.0); // (a: how much of the picture under it the light covers; a glow only adds)
         return;
     }
 
@@ -51,12 +51,14 @@ void main() {
     float is_red_off = clamp((lens.r - max(lens.g, lens.b)) * 3.0, 0.0, 1.0);
     float head_w = smoothstep(0.28, 0.58, fwd_dot);
     vec3 hdr_srgb;
+    float cover = 0.0; // a rear red lamp takes the place of what is lit under it (another car's headlamps), so it stays red
     if (!rt_on) {
         // White and amber lenses facing forward: the headlight lobe. White emissive panels on the sides and roof (lit
         // race number panels) stay at 0.35, so the black number on them stays legible instead of blooming white.
         float white_mul = mix(0.35, 2.5 + 22.0 * pow(facing, 1.8), head_w);
         float red_mul = 2.2 + 6.5 * pow(facing, 0.8);
         hdr_srgb = pow(lens, vec3(1.5)) * (mix(white_mul, red_mul, is_red_off) * u.params.z * u.params.x);
+        cover = is_red_off;
     } else {
         float l_max = max(max(lens.r, lens.g), lens.b);
         // Brightness-normalized red chromaticity (R > 1.45*max(G,B)): catches dim pure-red running
@@ -77,7 +79,9 @@ void main() {
         float red_mul = 2.4 + 7.0 * pow(facing, 0.8);
         float hdr_mul = mix(white_mul, red_mul, is_red) * emit_gate;
         hdr_srgb = pow(lens, vec3(1.5)) * (hdr_mul * u.params.z * u.params.x * (alpha_blend ? alpha : 1.0));
+        cover = is_red * emit_gate * (alpha_blend ? alpha : 1.0);
     }
     vec3 hdr_lin = max(hdr_srgb, vec3(0.0));
-    o_hdr = vec4(hdr_lin, 0.0);
+    cover *= 0.85 * (1.0 - smoothstep(-0.15, 0.25, fwd_dot));
+    o_hdr = vec4(hdr_lin, cover);
 }

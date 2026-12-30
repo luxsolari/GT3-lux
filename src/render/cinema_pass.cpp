@@ -654,13 +654,14 @@ bool CinemaPipelines::build(GpuContext& ctx, const std::atomic<bool>& stop) {
     pipe_aux_opaque_none_ = make_aux_pipe(SDL_GPU_CULLMODE_NONE, fs_aux_opaque_);
     pipe_aux_opaque_front_ = make_aux_pipe(SDL_GPU_CULLMODE_FRONT, fs_aux_opaque_);
 
-    // The cars' emissive pipeline: additive HDR light from emissive car materials, depth-tested against aux_depth_.
+    // The cars' emissive pipeline: HDR light from emissive car materials, depth-tested against aux_depth_. Added, over
+    // the picture dimmed by the source's alpha (cinema_emissive.frag: a rear red lamp covers what is under it).
     {
         SDL_GPUColorTargetDescription ct{};
         ct.format = kHdrRgb;
         ct.blend_state.enable_blend = true;
         ct.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-        ct.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+        ct.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
         ct.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
         ct.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
         ct.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;

@@ -515,6 +515,7 @@ void main() {
         if ((lmask.x | lmask.y) != 0u) {
         vec3 dyn_diff = vec3(0.0);
         vec3 dyn_spec = vec3(0.0);
+        vec3 car_head = vec3(0.0); // headlamps' share of dyn_diff on a car
         vec3 diff_albedo = is_car_glass ? vec3(do_rt_light_sh ? 0.04 : 0.03)
                          : is_car_paint ? (albedo * (do_rt_light_sh ? 0.48 : 0.42))
                          : albedo; // the surface's own colour, not the already darkened picture
@@ -649,6 +650,7 @@ void main() {
             }
 
             float m = spot_mult * occ;
+            vec3 diff_before = dyn_diff;
             vec3 rad_diff = u.light_col[i].rgb * (att_diff * m);
             vec3 rad_spec = u.light_col[i].rgb * (att_spec * m);
             // The lamp's radius (m): headlights 0.14, other spots 0.10, point lights (streetlamps) 0.28.
@@ -691,6 +693,7 @@ void main() {
                 dyn_diff += (diff + albedo * retro * ndl_eff) * rad_diff;
                 dyn_spec += s_matte * (do_rt_light_sh ? 0.18 : 0.22) * rad_diff;
             }
+            if (is_car && is_headlight) car_head += dyn_diff - diff_before;
             }
         }
         if (do_rt_light_sh) {
@@ -712,6 +715,14 @@ void main() {
             if (sp_l > sp_knee) {
                 dyn_spec *= (sp_knee + 0.45 * log2(1.0 + (sp_l - sp_knee) * 0.65)) / max(sp_l, 1e-5);
             }
+        }
+        // A car seen up close (the one being followed): headlamps lit its back to full colour, past what its own red
+        // lamps show. Their light is held down there, by the brightest channel (red paint has little luminance; the
+        // night picture is exposed far up, so the level is low).
+        if (is_car) {
+            float near_car = 1.0 - smoothstep(12.0, 32.0, distance(world_pos, eye_world));
+            float mx = max(max(car_head.r, car_head.g), car_head.b);
+            dyn_diff -= car_head * (1.0 - 1.0 / (1.0 + near_car * mx / 0.03));
         }
         hdr += dyn_diff + dyn_spec;
         }
