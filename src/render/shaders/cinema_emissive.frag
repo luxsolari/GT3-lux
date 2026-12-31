@@ -11,7 +11,7 @@ layout(location = 0) out vec4 o_hdr;
 layout(set = 2, binding = 0) uniform sampler2D u_tex;
 
 layout(set = 3, binding = 0) uniform EmissiveFragUBO {
-    vec4 cam_pos;   // xyz = eye world pos, w = mode (0 = lamp lens, 1 = additive car glow)
+    vec4 cam_pos;   // xyz = eye world pos, w = mode (0 = lamp lens, 1 = additive car glow, 2 = the scenery's glow map, 3 = a lamp of the scenery's the game recolors: params.y its vertex colors' scale)
     vec4 emission;  // rgb = mat.emission + mat.lamp_emission * item.lamp, w = alpha reference (< 0: off)
     vec4 params;    // x = tint, y = alpha, z = inv_scale, w = reserved
     vec4 cull_info; // x = cull (0=none, +1=back, -1=front), y = textured (0/1), z = alpha_blend (0/1), w = ray tracing on
@@ -23,6 +23,13 @@ void main() {
     // The model's own back-face culling, so single-sided recessed lamp housings do not show through the body.
     if (rt_on && u.cull_info.x > 0.5 && !gl_FrontFacing) discard;
     if (rt_on && u.cull_info.x < -0.5 && gl_FrontFacing) discard;
+
+    if (u.cam_pos.w > 1.5) {
+        vec4 g = texture(u_tex, v_uv);
+        if (u.cam_pos.w > 2.5) g = clamp(g * v_color * u.params.y, 0.0, 1.0), g.rgb *= g.a;
+        o_hdr = vec4(pow(g.rgb, vec3(2.2)) * u.params.x, 0.0);
+        return;
+    }
 
     vec4 t = u.cull_info.y > 0.5 ? texture(u_tex, v_uv) : vec4(1.0);
     float alpha = clamp(t.a * v_color.a, 0.0, 1.0);

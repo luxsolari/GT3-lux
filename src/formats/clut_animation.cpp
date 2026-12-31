@@ -40,6 +40,27 @@ void ClutPlayer::start_signal(float seconds) {
     release(1);
 }
 
+void ClutPlayer::hold_signal(bool stop) {
+    for (size_t i = 0; i < animations().size(); ++i) {
+        const Tex1::ClutAnimation& a = animations()[i];
+        if (a.group != 1) continue;
+        u32 shown = u32(a.frames.size()) - 1;
+        if (stop) { // the frame that shows the most light
+            u64 most = 0;
+            for (u32 f = 0; f < a.frames.size(); ++f) {
+                u64 light = 0;
+                for (u32 w = 0; w < a.words; ++w) {
+                    const u32 c = a.colours[size_t(f) * a.words + w];
+                    light += u64((c & 0xFF) + (c >> 8 & 0xFF) + (c >> 16 & 0xFF)) * ((c >> 24) + 1);
+                }
+                if (light > most) most = light, shown = f;
+            }
+        }
+        state_[i] = State{};
+        state_[i].cur = state_[i].next = shown, state_[i].hold = 1;
+    }
+}
+
 void ClutPlayer::advance(size_t i, float seconds) {
     const Tex1::ClutAnimation& a = animations()[i];
     State& s = state_[i];

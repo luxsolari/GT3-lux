@@ -168,6 +168,12 @@ struct Mesh {
     std::vector<Primitive> primitives;
 };
 
+// A map for the lamps' light, RGBA8 (scene/surface_maps.h).
+struct SurfaceMap {
+    u32 width = 0, height = 0;
+    Texels rgba;
+};
+
 struct Texture {
     std::string name;
     u32 width = 0, height = 0;
@@ -184,6 +190,7 @@ struct Texture {
     // A livery's coverage of each texel (0..255; gtm1::overlay_livery), null when no livery covers it: the
     // lower-detail models take a livery from the textures that have one (formats/model/livery_transfer.h).
     std::shared_ptr<const std::vector<u8>> livery_cover;
+    std::shared_ptr<const SurfaceMap> relief, glow; // null: none (scene/surface_maps.h makes them)
 };
 
 struct Model {

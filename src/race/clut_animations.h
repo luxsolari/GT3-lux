@@ -23,6 +23,7 @@ public:
     // A run's start; `countdown` seconds of start hold (0 without one).
     void restart(float countdown);
     void animate(float seconds);
+    void hold_signal(bool stop); // (ClutPlayer::hold_signal: until the next restart)
     // Hands the models the colours changed since the last call.
     void upload();
     // Every animation's state (ours: photo mode puts it back after drawing other times; the next

@@ -143,6 +143,19 @@ TEST(clut_player_start_signal) {
     p.update(0.25f);
     p.update(1.0f);
     CHECK(colour(p, 0) == off);
+    // Held lit, and dark, for as long as it takes; the other groups play on.
+    p.hold_signal(true);
+    CHECK(colour(p, 0) == on);
+    p.update(30.5f);
+    CHECK(colour(p, 0) == on);
+    p.hold_signal(false);
+    CHECK(colour(p, 0) == off);
+    p.update(30.0f);
+    CHECK(colour(p, 0) == off && colour(p, 1) != kA);
+    p.reset();
+    p.start_signal(0.0f);
+    p.update(1.25f);
+    CHECK(colour(p, 0) == off);
 }
 
 TEST(clut_textures_synthetic) {

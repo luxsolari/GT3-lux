@@ -393,6 +393,13 @@ void GpuModel::upload(const std::vector<scene::Vertex>& vertices, const std::vec
             textures_[k].width = t.width, textures_[k].height = t.height;
         }
         if (!textures_[k].texture) LOG_WARN("Texture '%s' (%ux%u) not uploaded", t.name.c_str(), t.width, t.height);
+        const auto map = [&](const std::shared_ptr<const scene::SurfaceMap>& m) -> SDL_GPUTexture* {
+            if (!m || !textures_[k].texture) return nullptr;
+            const std::array<u64, 2> hash = m->rgba.hash();
+            return ctx_->acquire_texture(up, m->width, m->height, m->rgba.data(), &hash, true, nullptr, 0);
+        };
+        textures_[k].relief = map(t.relief), textures_[k].glow = map(t.glow);
+        glows_ |= textures_[k].glow != nullptr;
     }
     if (!up.submit()) LOG_WARN("Model upload failed: %s", SDL_GetError());
 }
@@ -503,6 +510,7 @@ void GpuModel::index_texture(size_t index, std::vector<u8> texels) {
     for (u8 i : texels) t->used[i] = true;
     t->texels = std::move(texels);
     indexed_[index] = std::move(t);
+    glows_ = true;
 }
 
 std::vector<u32> GpuModel::IndexedTexture::rgba() const {
@@ -634,7 +642,11 @@ GpuModel::~GpuModel() {
     if (staging_) SDL_ReleaseGPUTransferBuffer(device_, staging_);
     if (vertices_) SDL_ReleaseGPUBuffer(device_, vertices_);
     if (indices_) SDL_ReleaseGPUBuffer(device_, indices_);
-    for (TextureInfo& t : textures_) ctx_->release_texture(t.texture);
+    for (TextureInfo& t : textures_) {
+        ctx_->release_texture(t.texture);
+        if (t.relief) ctx_->release_texture(t.relief);
+        if (t.glow) ctx_->release_texture(t.glow);
+    }
 }
 
 } // namespace gt3r::render

@@ -456,7 +456,7 @@ void CinemaPass::release_targets() {
     auto rel = [dev](SDL_GPUTexture*& t) {
         if (t) SDL_ReleaseGPUTexture(dev, t), t = nullptr;
     };
-    rel(aux_dn_), rel(aux_vm_), rel(aux_alb_), rel(aux_depth_);
+    rel(aux_dn_), rel(aux_vm_), rel(aux_alb_), rel(aux_sf_), rel(aux_depth_);
     rel(half_dn_), rel(half_depth_), rel(half_vel_), rel(half_hdr_), rel(light_mask_);
     rel(hdr_a_), rel(hdr_b_);
     rel(ao_raw_), rel(ao_tmp_), rel(ao_blur_);
@@ -569,16 +569,16 @@ bool CinemaPipelines::build(GpuContext& ctx, const std::atomic<bool>& stop) {
 
     vs_quad_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_quad_vert), true, 0, 0);
     vs_aux_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_aux_vert), true, 0, 1);
-    fs_aux_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_aux_frag), false, 1, 1);
-    fs_aux_opaque_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_aux_opaque_frag), false, 1, 1);
+    fs_aux_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_aux_frag), false, 2, 1);
+    fs_aux_opaque_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_aux_opaque_frag), false, 2, 1);
     fs_aux_decal_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_aux_decal_frag), false, 1, 1);
     vs_emissive_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_emissive_vert), true, 0, 1);
     fs_emissive_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_emissive_frag), false, 1, 1);
     vs_shadow_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_shadow_vert), true, 0, 1);
     fs_shadow_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_shadow_frag), false, 1, 1);
     fs_shadow_eval_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_shadow_eval_frag), false, 5, 1);
-    fs_lighting_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_lighting_frag), false, 10, 1);
-    fs_lighting_nort_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_lighting_nort_frag), false, 10, 1);
+    fs_lighting_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_lighting_frag), false, 11, 1);
+    fs_lighting_nort_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_lighting_nort_frag), false, 11, 1);
     fs_ssgi_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_ssgi_frag), false, 4, 1);
     fs_gtao_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_gtao_frag), false, 2, 1);
     fs_veil_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_veil_frag), false, 2, 1);
@@ -633,25 +633,25 @@ bool CinemaPipelines::build(GpuContext& ctx, const std::atomic<bool>& stop) {
         pi.vertex_input_state.num_vertex_attributes = 4;
     };
 
-    // The aux G-buffer pipelines: three targets (normal dn_fmt_, velocity and material RGBA16F, albedo
-    // RGBA8) and reversed-Z depth. The opaque variant has no discard, so early depth testing stays on; the
+    // The aux G-buffer pipelines: four targets (normal dn_fmt_, velocity and material RGBA16F, albedo
+    // and surface RGBA8) and reversed-Z depth. The opaque variant has no discard, so early depth testing stays on; the
     // alpha variant handles alpha-tested foliage and the own car's clip.
     auto make_aux_pipe = [&](SDL_GPUCullMode cull, SDL_GPUShader* fs, bool decal = false) {
-        SDL_GPUColorTargetDescription cts[3]{};
+        SDL_GPUColorTargetDescription cts[4]{};
         cts[0].format = dn_fmt_;
         cts[1].format = kHdr;
-        cts[2].format = kCol;
+        cts[2].format = cts[3].format = kCol;
         auto pi = triangle_pipeline_info(vs_aux_, fs, cull);
         scene_vertices(pi);
         pi.depth_stencil_state.enable_depth_test = true;
         pi.depth_stencil_state.enable_depth_write = true;
         pi.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER_OR_EQUAL; // reversed-Z
         pi.target_info.color_target_descriptions = cts;
-        pi.target_info.num_color_targets = 3;
+        pi.target_info.num_color_targets = 4;
         pi.target_info.has_depth_stencil_target = true;
         pi.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
         if (decal) {
-            cts[0].blend_state.enable_color_write_mask = cts[1].blend_state.enable_color_write_mask = true; // (none written)
+            cts[0].blend_state.enable_color_write_mask = cts[1].blend_state.enable_color_write_mask = cts[3].blend_state.enable_color_write_mask = true; // (none written)
             SDL_GPUColorTargetBlendState& b = cts[2].blend_state;
             b.enable_color_write_mask = true; // (the alpha, the metal and road mask, stays the road's)
             b.color_write_mask = SDL_GPU_COLORCOMPONENT_R | SDL_GPU_COLORCOMPONENT_G | SDL_GPU_COLORCOMPONENT_B;
@@ -1013,6 +1013,7 @@ void CinemaPass::ensure_aux_targets(int pw, int ph, bool need_aux) {
         if (!aux_dn_) aux_dn_ = make_tex(dev, dn_fmt_, rt, pw, ph);
         if (!aux_vm_) aux_vm_ = make_tex(dev, kHdr, rt, pw, ph);
         if (!aux_alb_) aux_alb_ = make_tex(dev, kCol, rt, pw, ph);
+        if (!aux_sf_) aux_sf_ = make_tex(dev, kCol, rt, pw, ph);
         if (!aux_depth_) aux_depth_ = make_tex(dev, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, du, pw, ph);
         if (!half_dn_) half_dn_ = make_tex(dev, kHdr, rt, hw, hh);
         if (!half_depth_) half_depth_ = make_tex(dev, SDL_GPU_TEXTUREFORMAT_R32_FLOAT, rt, hw, hh);
@@ -1032,7 +1033,7 @@ void CinemaPass::start_aux(int pw, int ph, const Mat4& view, const Mat4& proj, c
     if ((off && *off == '0') || SDL_getenv("GT3R_GPU_PASS_TIMING") || ctx_.gles()) return;
     if (!opt.cinema.any() || !opt.cinema.needs_aux() || pw <= 0 || ph <= 0 || !ensure_pipelines()) return;
     ensure_aux_targets(pw, ph, true);
-    if (!aux_dn_ || !aux_vm_ || !aux_alb_ || !aux_depth_) return;
+    if (!aux_dn_ || !aux_vm_ || !aux_alb_ || !aux_sf_ || !aux_depth_) return;
     // The one lazy write of the models' textures, before the worker reads them.
     for (const DrawItem& item : items)
         if (item.model && item.model->valid()) item.model->sample_stale();
@@ -1165,7 +1166,7 @@ bool CinemaPass::ensure_targets(int pw, int ph, bool need_aux, bool need_csm, bo
             if (!rt_gi_hist_[1]) rt_gi_hist_[1] = make_tex(dev, kHdr, cs_w, rt_gi_w_, rt_gi_h_);
         }
     }
-    return hdr_a_ && (!need_aux || (aux_dn_ && aux_vm_ && aux_alb_ && aux_depth_));
+    return hdr_a_ && (!need_aux || (aux_dn_ && aux_vm_ && aux_alb_ && aux_sf_ && aux_depth_));
 }
 
 void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const Mat4& proj, const Vec3& eye,
@@ -1173,12 +1174,12 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
                             const Mat4& prev_vp, CinemaTargets targets) {
     // With ray tracing on, the car materials take its tuning; off, they are as without it.
     const bool rt_on = opt.cinema.tier3 && opt.cinema.rt_mode > 0;
-    const SDL_GPUColorTargetInfo cts[3]{
+    const SDL_GPUColorTargetInfo cts[4]{
         targets.color(aux_dn_, SDL_GPU_LOADOP_CLEAR, {0.5f, 0.5f, 1.0f, 1.0f}), // packed unit normal (0, 0, 1)
         targets.color(aux_vm_, SDL_GPU_LOADOP_CLEAR, {0.0f, 0.0f, 0.9f, 0.0f}),
-        targets.color(aux_alb_, SDL_GPU_LOADOP_CLEAR)};
+        targets.color(aux_alb_, SDL_GPU_LOADOP_CLEAR), targets.color(aux_sf_, SDL_GPU_LOADOP_CLEAR)};
     const auto dt = targets.depth(aux_depth_, 0.0f); // reversed-Z, sampled by the later passes
-    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, cts, 3, &dt);
+    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, cts, 4, &dt);
     set_vp(pass, w_, h_);
 
     const Mat4 vp = proj * view;
@@ -1191,6 +1192,7 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
     const GpuModel* bound_model = nullptr;
     SDL_GPUTexture* bound_tex = nullptr;
     SDL_GPUSampler* bound_samp = nullptr;
+    SDL_GPUTexture* bound_relief = nullptr;
     AuxFragUBO pushed_fu{};
     bool has_pushed_fu = false;
     struct AuxPending {
@@ -1341,18 +1343,21 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
 
             SDL_GPUTexture* tex = white;
             SDL_GPUSampler* samp = clamp_samp;
+            SDL_GPUTexture* relief = nullptr; // (the white one where there is none: AuxFragUBO inv_res.w)
             if (prim.texture >= 0 && size_t(prim.texture) < textures.size() && textures[size_t(prim.texture)].has_texture()) {
                 const auto& ti = textures[size_t(prim.texture)];
                 tex = item.model->texture_handle(size_t(prim.texture));
+                if (!is_car_vis) relief = item.model->relief_map(size_t(prim.texture));
                 samp = ctx_.sampler(ti.clamp_u || (prim.flags & scene::kClampU),
                                     ti.clamp_v || (prim.flags & scene::kClampV), ti.no_mips);
             }
-            if (tex != bound_tex || samp != bound_samp) {
+            if (tex != bound_tex || samp != bound_samp || relief != bound_relief) {
                 flush();
-                SDL_GPUTextureSamplerBinding tb{tex, samp};
-                SDL_BindGPUFragmentSamplers(pass, 0, &tb, 1);
+                const SDL_GPUTextureSamplerBinding tbs[2]{{tex, samp}, {relief ? relief : white, samp}};
+                SDL_BindGPUFragmentSamplers(pass, 0, tbs, 2);
                 bound_tex = tex;
                 bound_samp = samp;
+                bound_relief = relief;
             }
 
             AuxFragUBO fu{};
@@ -1372,7 +1377,7 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
             fu.inv_res[2] = !vertex_colored_car && (!opt.cinema.albedo_vertex_color || is_car_vis) ? 0.0f
                             : (prim.flags & scene::kVertexColor2x) != 0                            ? 255.0f / 128.0f
                                                                                                    : 1.0f;
-            fu.inv_res[3] = 0.0f;
+            fu.inv_res[3] = relief ? 1.0f : 0.0f;
             if (is_car_vis && prim.material.valid && !(prim.flags & scene::kUnlit)) {
                 const float dmax = std::max({prim.material.diffuse[0], prim.material.diffuse[1], prim.material.diffuse[2]});
                 if (!rt_on) {
@@ -1517,7 +1522,9 @@ void CinemaPass::encode_emissive(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* hdr_
     };
 
     for (const DrawItem& item : items) {
-        if (!item.model || !item.model->valid() || (item.cinema_class != 1 && item.cinema_class != 3) ||
+        const bool scenery = item.model && item.cinema_class == 0 && opt.cinema.scenery_glow > 0.0f && item.model->has_glow() &&
+                             !item.background && !item.helper && !item.spin_mask_shape;
+        if (!item.model || !item.model->valid() || (item.cinema_class != 1 && item.cinema_class != 3 && !scenery) ||
             item.alpha < 0.01f)
             continue;
         const int want_lod = item.lod == -1 ? -1 : (item.lod >= 0 ? item.lod : opt.lod);
@@ -1537,9 +1544,16 @@ void CinemaPass::encode_emissive(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* hdr_
             int pushed_vert = -1; // is_add of the uniforms pushed for this mesh
             for (const scene::Primitive& prim : mesh.primitives) {
                 if (prim.index_count == 0) continue;
-                const CarEmission emission = car_emission(item, prim, rt_on);
-                if (emission.mode == CarEmission::None) continue;
-                const bool is_add = emission.mode == CarEmission::Glow;
+                SDL_GPUTexture* glow = nullptr; // the scenery's own lights (scene/surface_maps.h)
+                if (scenery) {
+                    if (prim.texture < 0 || size_t(prim.texture) >= textures.size() || (prim.flags & scene::kAdditive)) continue;
+                    glow = item.model->glow_map(size_t(prim.texture));
+                    // (a lamp the game recolors is laid over its unlit picture: as lit as it is now)
+                    if (!glow && !((prim.flags & scene::kAlphaBlend) && item.model->recolored(size_t(prim.texture)))) continue;
+                }
+                const CarEmission emission = scenery ? CarEmission{} : car_emission(item, prim, rt_on);
+                if (!scenery && emission.mode == CarEmission::None) continue;
+                const bool is_add = scenery || emission.mode == CarEmission::Glow;
 
                 begin_if_needed();
                 if (item.model != bound_model) {
@@ -1570,7 +1584,7 @@ void CinemaPass::encode_emissive(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* hdr_
                 bool textured = false;
                 if (prim.texture >= 0 && size_t(prim.texture) < textures.size() && textures[size_t(prim.texture)].has_texture()) {
                     const auto& ti = textures[size_t(prim.texture)];
-                    tex = item.model->sampled_texture(size_t(prim.texture));
+                    tex = glow ? glow : item.model->sampled_texture(size_t(prim.texture));
                     samp = ctx_.sampler(ti.clamp_u || (prim.flags & scene::kClampU),
                                         ti.clamp_v || (prim.flags & scene::kClampV), ti.no_mips);
                     textured = true;
@@ -1586,13 +1600,13 @@ void CinemaPass::encode_emissive(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* hdr_
                 fu.cam_pos[0] = eye.x;
                 fu.cam_pos[1] = eye.y;
                 fu.cam_pos[2] = eye.z;
-                fu.cam_pos[3] = is_add ? 1.0f : 0.0f;
+                fu.cam_pos[3] = scenery ? (glow ? 2.0f : 3.0f) : is_add ? 1.0f : 0.0f;
                 fu.emission[0] = emission.rgb.x;
                 fu.emission[1] = emission.rgb.y;
                 fu.emission[2] = emission.rgb.z;
                 fu.emission[3] = (prim.flags & scene::kAlphaTest) ? (prim.alpha_ref >= 0.0f ? prim.alpha_ref : opt.alpha_ref) : -1.0f;
-                fu.params[0] = item.tint;
-                fu.params[1] = item.alpha;
+                fu.params[0] = scenery ? opt.cinema.scenery_glow : item.tint;
+                fu.params[1] = !scenery ? item.alpha : prim.flags & scene::kVertexColor2x ? 2.0f : 1.0f;
                 fu.params[2] = inv_scale;
                 fu.params[3] = 0.0f;
                 const bool dbl = (prim.flags & scene::kDoubleSided) && !item.single_sided;
@@ -2303,11 +2317,12 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer*& cmd, SDL_GPUTexture* s
         SDL_GPUTexture* alb_b = aux_alb_ ? aux_alb_ : ctx_.white_texture();
         SDL_GPUTexture* env_b = opt.env_cube ? opt.env_cube : dummy_cube_;
 
-        SDL_GPUTextureSamplerBinding tbs[10]{
+        SDL_GPUTextureSamplerBinding tbs[11]{
             {scene_src, lin_clamp}, {dn_b, lin_clamp}, {vm_b, lin_clamp}, {alb_b, lin_clamp},
             {shadow_tex, lin_clamp}, {env_b, cube_samp}, {depth_b, nearest_clamp_}, {light_mask_b, nearest_clamp_},
-            {rt_light_vis_b, nearest_clamp_}, {rt_refl_b, lin_clamp}};
-        SDL_BindGPUFragmentSamplers(p, 0, tbs, 10);
+            {rt_light_vis_b, nearest_clamp_}, {rt_refl_b, lin_clamp},
+            {aux_sf_ ? aux_sf_ : ctx_.white_texture(), nearest_clamp_}};
+        SDL_BindGPUFragmentSamplers(p, 0, tbs, 11);
 
         LightingUBO u{};
         u.inv_view = inv_view;

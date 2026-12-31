@@ -148,6 +148,7 @@ struct CinemaOptions {
     // The share of the unlit picture's linear light taken away before the lamps add theirs (0 none, 1 black): for a
     // game that darkens a day course to night. Also leaves the scenery's bright texels unboosted.
     float night_dim = 0.0f;
+    float scenery_glow = 0.0f; // the strength of the scenery's own lights (scene::Texture::glow): signals, lit windows
     bool on_board = false; // an on-board camera: motion blur's shutter shorter and its streaks capped lower
     bool has_shadow_dir = false;
     Vec3 shadow_dir{0.4f, 0.8f, 0.4f}; // toward the sun, from the course's own shadows, so the cars' fall the same way
@@ -433,6 +434,7 @@ private:
     SDL_GPUTexture* aux_dn_ = nullptr;    // dn_fmt_: view_normal.xyz (* 0.5 + 0.5), w 1 (depth: aux_depth_)
     SDL_GPUTexture* aux_vm_ = nullptr;    // RGBA16F: velocity.xy + roughness + mat_class
     SDL_GPUTexture* aux_alb_ = nullptr;   // RGBA8: surface albedo + metallic/road mask
+    SDL_GPUTexture* aux_sf_ = nullptr;    // RGBA8: the relief map's normal, gloss, 1 where there is one
     SDL_GPUTexture* aux_depth_ = nullptr;  // D32F, one sample per pixel, reversed Z
     SDL_GPUTexture* half_dn_ = nullptr;    // half-res RGBA16F: view_normal.xyz + linear_depth
     SDL_GPUTexture* half_depth_ = nullptr; // half-res R32F: linear depth (16 bits would band)

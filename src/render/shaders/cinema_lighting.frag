@@ -17,6 +17,7 @@ layout(set = 2, binding = 6) uniform sampler2D u_depth;        // reversed-Z dep
 layout(set = 2, binding = 7) uniform usampler2D u_light_mask;  // lights per 32x32 tile, a bit mask (RG32_UINT)
 layout(set = 2, binding = 8) uniform usampler2D u_rt_light_vis; // RT per-pixel light visibility bitmask (RG32_UINT)
 layout(set = 2, binding = 9) uniform sampler2D u_rt_refl;      // RT glossy/wet reflections (RGBA16F: rgb + confidence)
+layout(set = 2, binding = 10) uniform sampler2D u_sf;          // the relief map's normal (rg), gloss (b), 1 where there is one (a)
 
 const int kMaxLights = 64;
 
@@ -524,7 +525,8 @@ void main() {
         vec3 f0_car_base = mix(vec3(0.04), albedo, do_rt_light_sh ? 0.65 : 0.72);
         float coat_w = clamp(alb_tex.a, 0.18, 1.0);
         float max_alb = max(max(albedo.r, albedo.g), albedo.b);
-        // Relief for the lamps' light only: the albedo's brightness read as height (dark joints sunk), tilting the normal.
+        // Relief for the lamps' light only, from the surface's own map (scene/surface_maps.h); where it has none, from the
+        // screen: the albedo's brightness read as height (dark joints sunk), tilting the normal.
         // Headlamps sit by the eye and light a flat polygon head on, and these courses have no normal maps. Faded out with
         // distance, where the texels are finer than the pixels and it would shimmer.
         // For their highlights a normal and a gloss of their own, read from the same brightness: a flat polygon with one
@@ -539,7 +541,18 @@ void main() {
                     : (is_car || is_road) ? 1.0 : mix(0.10, 1.0, smoothstep(0.01, 0.30, max_alb));
         float gloss_rough = dry_road ? clamp(max(rough, mix(0.84, 0.60, painted)), 0.0, 0.95) : rough;
         float relief_fade = is_car ? 0.0 : 1.0 - smoothstep(20.0, 45.0, depth);
-        if (relief_fade > 0.0) {
+        vec4 sf = texture(u_sf, v_uv);
+        if (!is_car && sf.a > 0.5) {
+            vec2 e = sf.rg * 2.0 - 1.0;
+            vec3 nv = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+            if (nv.z < 0.0) nv.xy = (1.0 - abs(nv.yx)) * vec2(nv.x >= 0.0 ? 1.0 : -1.0, nv.y >= 0.0 ? 1.0 : -1.0);
+            vec3 nw = normalize(mat3(u.inv_view) * nv);
+            N_relief = nw;
+            // (water fills the pits)
+            N_gloss = is_road && !dry_road ? normalize(mix(N_world, nw, 0.3)) : nw;
+            gloss *= is_road && !dry_road ? 1.0 : clamp(sf.b * 2.0, 0.2, 1.8);
+            relief_fade = 1.0; // (its mip levels flatten with distance by themselves)
+        } else if (relief_fade > 0.0) {
             const vec3 kLum = vec3(0.2126, 0.7152, 0.0722);
             vec2 px = 1.5 / vec2(textureSize(u_alb, 0));
             float hl = sqrt(dot(srgb_to_lin(texture(u_alb, v_uv - vec2(px.x, 0.0)).rgb), kLum));

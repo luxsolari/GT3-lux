@@ -117,6 +117,7 @@ public:
     private:
         friend class GpuModel;
         SDL_GPUTexture* texture = nullptr;
+        SDL_GPUTexture *relief = nullptr, *glow = nullptr; // scene::Texture's maps (relief_map, glow_map)
     };
 
     // A model made ready for the GPU off its thread (prepare): its buffers' contents and its textures' levels, so that
@@ -194,6 +195,16 @@ public:
     SDL_GPUTexture* texture_handle(size_t index) const {
         return (texture_source_ ? texture_source_ : this)->textures_[index].texture;
     }
+    // Texture `index`'s maps for the lamps' light (scene/surface_maps.h); null: none. A model made by prepare() has none.
+    SDL_GPUTexture* relief_map(size_t index) const { return (texture_source_ ? texture_source_ : this)->textures_[index].relief; }
+    SDL_GPUTexture* glow_map(size_t index) const { return (texture_source_ ? texture_source_ : this)->textures_[index].glow; }
+    // Something of the model may shine by itself: a glow map, or an index_texture.
+    bool has_glow() const { return (texture_source_ ? texture_source_ : this)->glows_; }
+    // Texture `index` is an index_texture: its colors change as the race goes on (a signal's lamps).
+    bool recolored(size_t index) const {
+        const GpuModel& m = texture_source_ ? *texture_source_ : *this;
+        return index < m.indexed_.size() && m.indexed_[index];
+    }
     // sampled_texture() for each index_texture with colors not yet uploaded.
     void sample_stale() const {
         const GpuModel& m = texture_source_ ? *texture_source_ : *this;
@@ -264,6 +275,7 @@ private:
     // node_meshes(n) = node_meshes_[node_start_[n], node_start_[n + 1]).
     std::vector<u32> node_start_, node_meshes_;
     std::vector<TextureInfo> textures_;
+    bool glows_ = false; // has_glow
     std::vector<std::unique_ptr<IndexedTexture>> indexed_; // by texture index; null for the others
     const GpuModel* texture_source_ = nullptr; // the model whose textures this one draws with
     u32 vertex_capacity_ = 0, index_capacity_ = 0; // update_geometry's buffers (bytes)

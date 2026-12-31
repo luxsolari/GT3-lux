@@ -38,6 +38,9 @@ public:
     // `seconds` (the countdown's length, 0 without one) and released once more, so it reaches its
     // hold as the countdown ends and plays on through it.
     void start_signal(float seconds);
+    // Ours, for a signal that stands still: each lamp of the start signal held lit (`stop`: before a start, after a race) or
+    // as its animation ends (a race under way: the red ones dark, a green one lit), until reset().
+    void hold_signal(bool stop);
 
     // Animation i's colours now (CT32 words as stored): per byte, frame cur x w + frame next x
     // (4096 - w), >> 12, with w = the weight x 4096 truncated.

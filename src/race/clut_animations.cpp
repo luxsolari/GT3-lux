@@ -20,6 +20,11 @@ void ClutAnimations::restart(float countdown) {
         }
 }
 
+void ClutAnimations::hold_signal(bool stop) {
+    for (Model& m : models_)
+        for (gtm1::ClutSet& s : m.sets) s.textures.player().hold_signal(stop);
+}
+
 void ClutAnimations::animate(float seconds) {
     for (Model& m : models_)
         for (gtm1::ClutSet& s : m.sets) s.textures.player().update(seconds);

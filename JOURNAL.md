@@ -1,5 +1,15 @@
 # Journal
 
+## 2026-12-31 — Relief, gloss and glow maps made from the textures
+
+- `scene/surface_maps.{h,cpp}`: a relief and gloss map from a texture's own picture, and a glow map by a rule of the game's. `GpuModel` uploads them, full lighting reads them; a model without them looks as before. Nothing in this engine's own game asks for them yet.
+- The surface record has a fourth target (normal, gloss, whether there is a map); the emissive pass draws scenery that glows, and blended textures with an animated palette in their live colors. `docs/dev/RENDERING.md`, "Surface maps".
+- `ClutPlayer::hold_signal()`: a start signal held lit or dark, for a game that wants its lamps to follow the race.
+- Pitfall: brightness is not height. Broad stains and strong colors are left flat, or painted signs come out embossed.
+- The five headers were made without `spirv-opt`, as before.
+- Verified: `tests/test_surface_maps.cpp`, `clut_player_start_signal`; this engine's tests, none failed (394 skipped, no disc); stills and frame time through GT4 Apex-Spec on Windows (Vulkan). Metal and this engine's own game not looked at.
+- Files: `src/scene/surface_maps.{h,cpp}`, `src/scene/model.h`, `src/render/cinema_pass.{h,cpp}`, `src/render/gpu_model.{h,cpp}`, `src/formats/clut_animation.{h,cpp}`, `cinema_aux.frag`, `cinema_lighting.frag`, `cinema_emissive.frag`.
+
 ## 2026-12-31 — Dry road, tunnels and glass no longer grey under lamps
 
 - `cinema_lighting.frag`: the lamps' highlight on a dry road is weaker and rougher (paint on it less so), and highlights on road and scenery take a normal and a gloss from the albedo's brightness, within 45 m. Before, over half the light on a road under trackside lamps was colorless highlight. Every night race's dry roads change; wet roads and car paint do not.
