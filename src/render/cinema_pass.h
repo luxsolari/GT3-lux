@@ -5,7 +5,7 @@
 //     RGBA16F), a 7-mip bloom, auto-exposure and ICtCp tone mapping.
 //   tier2: ambient occlusion, depth of field and motion blur: three auxiliary targets (normals and depth, motion and
 //     material, albedo), GTAO, a bokeh depth of field and motion blur over 16-pixel tiles.
-//   tier3: lights, materials, shadows and SSGI: PBR materials (car paint's clear coat, the road), up to 48 point and
+//   tier3: lights, materials, shadows and SSGI: PBR materials (car paint's clear coat, the road), up to 64 point and
 //     spot lights, two car shadow maps with a bilateral blur, screen-space global illumination.
 //   tier4: volumetric spray: a 128x24x128 Navier-Stokes fluid grid that moves up to 131,072 spray particles.
 
@@ -35,6 +35,10 @@ struct CarEmission {
     Vec3 rgb{}; // Lamp only. Glow uses the texture and vertex colors.
 };
 CarEmission car_emission(const DrawItem& item, const scene::Primitive& prim, bool rt_on);
+
+// The most lights a frame takes: one bit each in the tiles' two-word masks (cinema_light_cull.comp and the shaders after it
+// hold the same number).
+inline constexpr size_t kMaxCinemaLights = 64;
 
 struct CinemaLight {
     Vec3 pos;
@@ -474,7 +478,7 @@ private:
     SDL_GPUTexture* rt_sh_raw_ = nullptr;       // rt_w x rt_h RGBA8: sun_vis, contact, sun_atten
     SDL_GPUTexture* rt_sh_tmp_ = nullptr;       // rt_w x rt_h RGBA8, blurred across
     SDL_GPUTexture* rt_sh_blur_ = nullptr;      // rt_w x rt_h RGBA8, blurred across and down
-    SDL_GPUTexture* rt_light_vis_ = nullptr;    // rt_w x rt_h RG32_UINT: 48-bit per-light visibility mask
+    SDL_GPUTexture* rt_light_vis_ = nullptr;    // rt_w x rt_h RG32_UINT: 64-bit per-light visibility mask
     SDL_GPUTexture* rt_refl_raw_ = nullptr;     // rt_w x rt_h RGBA16F: HDR reflection + hit confidence
     SDL_GPUTexture* rt_refl_tmp_ = nullptr;     // rt_w x rt_h RGBA16F, blurred across
     SDL_GPUTexture* rt_refl_blur_ = nullptr;    // rt_w x rt_h RGBA16F, blurred across and down

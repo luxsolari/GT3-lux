@@ -1,7 +1,7 @@
 #version 450
 // Tier3's deferred lighting on the linear HDR scene (RGBA16F): the world position from the 32-bit depth (FP16
 // depth would stair-step), grain normals on the road, the cars' shadows, sun specular on car paint, glass and road
-// with environment reflections, and up to 48 point and spot lights culled per tile.
+// with environment reflections, and up to 64 point and spot lights culled per tile.
 // The shadows come from cinema_shadow_eval at half resolution (two cascades, blurred), upsampled here with depth
 // and normal weights, and faded by each car's shade from the course.
 layout(location = 0) in vec2 v_uv;
@@ -18,7 +18,7 @@ layout(set = 2, binding = 7) uniform usampler2D u_light_mask;  // lights per 32x
 layout(set = 2, binding = 8) uniform usampler2D u_rt_light_vis; // RT per-pixel light visibility bitmask (RG32_UINT)
 layout(set = 2, binding = 9) uniform sampler2D u_rt_refl;      // RT glossy/wet reflections (RGBA16F: rgb + confidence)
 
-const int kMaxLights = 48;
+const int kMaxLights = 64;
 
 layout(set = 3, binding = 0) uniform LightingUBO {
     mat4 inv_view;
@@ -504,7 +504,7 @@ void main() {
     // no lamp reaches and the lamps keep their strength. Sky pixels have returned above.
     hdr *= 1.0 - clamp(u.sh_info.w, 0.0, 1.0);
 
-    // 4. Up to 48 point and spot lights (those in this pixel's tile):
+    // 4. Up to 64 point and spot lights (those in this pixel's tile):
     //    - car paint: clearcoat over a colored metallic base
     //    - lamps of finite size, so headlights reflect on the car ahead as discs
     //    - diffuse and specular attenuated apart near the light; a low-beam cut-off above the headlight's axis

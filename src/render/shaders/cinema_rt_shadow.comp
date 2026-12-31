@@ -2,7 +2,7 @@
 // Ray-traced shadows for CinemaPass (tier3 + rt_mode >= 1):
 //   - o_sun_sh (RGBA8): sun visibility (r), contact darkening (g), course shade attenuation (b), 1.0 (a).
 //     Traces soft sun-disc rays (four at high quality, else one); which receivers trace course scenery: section 1.
-//   - o_light_vis (RG32UI): 48-bit per-pixel visibility mask for active tile lights (headlights, brake/tail
+//   - o_light_vis (RG32UI): 64-bit per-pixel visibility mask for active tile lights (headlights, brake/tail
 //     lamps, streetlamps); which lights trace course scenery: section 2.
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -29,7 +29,7 @@ const uint kRtTriGlass        = 1u << 2;
 const uint kRtInstIsCar       = 1u << 0;
 const uint kRtInstHideGlass   = 1u << 4;
 const uint kInvalidRoot       = 0xFFFFFFFFu;
-const int  kMaxLights         = 48;
+const int  kMaxLights         = 64;
 const float kPairFrom         = 40.0; // metres from a headlamp
 
 layout(set = 0, binding = 0) uniform sampler2D  u_dn;         // view normal (signed if half-res, 0..1 if full-res)

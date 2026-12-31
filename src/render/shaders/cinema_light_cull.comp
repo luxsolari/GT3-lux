@@ -1,5 +1,5 @@
 #version 450
-// Light culling for tier3's lights: for each 32x32-pixel tile of the screen, a 64-bit mask (uvec2) of the 48 lights
+// Light culling for tier3's lights: for each 32x32-pixel tile of the screen, a 64-bit mask (uvec2) of the 64 lights
 // that may reach it. A 16x16 workgroup covers one tile at half resolution. Each light's sphere is tested against
 // the tile's view-space box, widened a little, so no light that reaches a pixel is left out.
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
@@ -7,7 +7,7 @@ layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 layout(set = 0, binding = 0) uniform sampler2D u_half_depth; // hw x hh R32F linear depth
 layout(set = 1, binding = 0, rg32ui) writeonly uniform uimage2D o_light_mask;
 
-const int kMaxLights = 48;
+const int kMaxLights = 64;
 
 layout(set = 2, binding = 0) uniform LightCullUBO {
     mat4 view;

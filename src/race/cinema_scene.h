@@ -69,12 +69,12 @@ struct CarLights {
 // headlamps) at night, or softer on a wet road by day with the car's lamps on; the red light behind the car while
 // braking (at night or on a wet road), and at night a quarter of it from the tail lamps.
 void add_car_lights(std::vector<render::CinemaLight>& out, const CarLights& car, bool night, bool wet_road,
-                    size_t max = 48);
+                    size_t max = render::kMaxCinemaLights);
 
 // The course's lamps (LampGlows::collect_world_lamps) nearest `point` and within 120 m of it, as point lights in
 // their own colors, until `out` has `max`. `scratch` is kept by the caller between frames.
 void add_course_lights(std::vector<render::CinemaLight>& out, const std::vector<LampGlows::WorldLamp>& lamps,
-                       const render::Vec3& point, std::vector<std::pair<float, size_t>>& scratch, size_t max = 48);
+                       const render::Vec3& point, std::vector<std::pair<float, size_t>>& scratch, size_t max = render::kMaxCinemaLights);
 
 // A car's items [first, end) for the passes: a car's part that casts its own shadow (DrawItem::cinema_class 3), and
 // with `prev_body` (the body's frame the frame before) each item's transform then (DrawItem::prev_transform: the

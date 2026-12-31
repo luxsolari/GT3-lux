@@ -1,5 +1,12 @@
 # Journal
 
+## 2026-12-31 — 64 lights a frame
+
+- `render::kMaxCinemaLights`, was 48. The tiles' and the visibility masks already held 64 bits; three shaders hold the same number (`cinema_lighting.frag`, `cinema_light_cull.comp`, `cinema_rt_shadow.comp`). 64 is the end for this layout: more needs a third mask word, and the lighting pass's uniform block is at 3456 of the 4096 bytes SDL allows (asserted in `cinema_pass.cpp`).
+- The three shaders' headers were made without `spirv-opt` (not on the machine), as the road paint's. Regenerate them with the full tools before a release for phones.
+- Verified: through GT4 Apex-Spec on Windows (Vulkan), stills and frame times alike before and after. This engine's own game and Metal not built.
+- Files: `src/render/cinema_pass.{h,cpp}`, `src/race/cinema_scene.h`, the shaders above.
+
 ## 2026-12-31 — Road paint in the G-buffer's albedo
 
 - `cinema_aux_decal.frag`, a third phase of `encode_aux`: the scenery's level, light-colored blended layers over the albedo target alone. The G-buffer left blended layers out, so lane lines and kerb paint vanished where lamps were the only light. Painted shadows and tyre marks stay out, so beams do not sink into them.

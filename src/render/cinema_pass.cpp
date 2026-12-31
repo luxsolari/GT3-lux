@@ -61,7 +61,7 @@ namespace gt3r::render {
 
 namespace {
 
-constexpr int kMaxLights = 48;
+constexpr int kMaxLights = int(kMaxCinemaLights);
 
 struct AuxVertUBO {
     Mat4 cur_mvp;
@@ -157,6 +157,9 @@ struct RtShadowUBO {
     uint32_t tlas_roots[4]; // x: car_tlas_root, y: shadow_tlas_root (~0u if empty)
     uint32_t twin_mask[4];  // x, y: the lights that are a car's second headlamp
 };
+
+// SDL gives a uniform block 4 KiB at most (SDL_gpu_vulkan.c: MAX_UBO_SECTION_SIZE).
+static_assert(sizeof(LightingUBO) <= 4096 && sizeof(RtShadowUBO) <= 4096 && sizeof(LightCullUBO) <= 4096);
 
 struct RtReflectUBO {
     Mat4 inv_view;
@@ -1976,7 +1979,7 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer*& cmd, SDL_GPUTexture* s
         run_bilat_size(pipe, src, dst, hw, hh, dx, dy, depth_sigma, norm_pow);
     };
 
-    // Light culling: per 32x32-pixel tile, a bitmask (RG32_UINT) of the up to kMaxLights (48) lights that reach it.
+    // Light culling: per 32x32-pixel tile, a bitmask (RG32_UINT) of the up to kMaxLights (64) lights that reach it.
     // Runs before ray-traced shadows so cinema_rt_shadow only traces lights that actually touch each tile.
     SDL_GPUTexture* light_mask_b = dummy_u32_;
     if (do_dyn_lights && light_mask_ && half_depth_) {
