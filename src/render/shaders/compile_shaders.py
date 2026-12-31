@@ -67,6 +67,7 @@ SHADERS = [("model_vert", "model.vert", [], []), ("model_clip_vert", "model.vert
 CINEMA = [("cinema_quad_vert", "present.vert", []),
           ("cinema_aux_vert", "cinema_aux.vert", []), ("cinema_aux_frag", "cinema_aux.frag", []),
           ("cinema_aux_opaque_frag", "cinema_aux.frag", ["AUX_OPAQUE"]),
+          ("cinema_aux_decal_frag", "cinema_aux_decal.frag", []),
           ("cinema_emissive_vert", "cinema_emissive.vert", []), ("cinema_emissive_frag", "cinema_emissive.frag", []),
           ("cinema_shadow_vert", "cinema_shadow.vert", []), ("cinema_shadow_frag", "cinema_shadow.frag", []),
           ("cinema_shadow_eval_frag", "cinema_shadow_eval.frag", []),

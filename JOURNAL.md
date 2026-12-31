@@ -1,5 +1,12 @@
 # Journal
 
+## 2026-12-31 — Road paint in the G-buffer's albedo
+
+- `cinema_aux_decal.frag`, a third phase of `encode_aux`: the scenery's level, light-colored blended layers over the albedo target alone. The G-buffer left blended layers out, so lane lines and kerb paint vanished where lamps were the only light. Painted shadows and tyre marks stay out, so beams do not sink into them.
+- Its header was made without `spirv-opt` (not on the machine): the SPIR-V is glslang's own. Regenerate it with the full tools before a release for phones. The Metal text of two unedited shaders reproduced exactly with the same tools.
+- Verified: stills through GT4 Apex-Spec on Windows (Trial Mountain, Nürburgring). This engine's own game and Metal not built.
+- Files: `src/render/cinema_pass.{h,cpp}`, `src/render/shaders/cinema_aux_decal.frag`, `compile_shaders.py`.
+
 ## 2026-12-30 — Synced with upstream (car picker filters, course package pictures)
 
 - Merged `upstream/master` (8ccf6dec, 7 commits), no conflicts. Brings filter/sort by stock figures in the creators' car picker, and course package PNGs that no longer depend on the system's zlib.

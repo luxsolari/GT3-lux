@@ -10,6 +10,7 @@
 
 #include "render/shaders/generated/cinema_autoexp_comp.h"
 #include "render/shaders/generated/cinema_aux_frag.h"
+#include "render/shaders/generated/cinema_aux_decal_frag.h"
 #include "render/shaders/generated/cinema_aux_opaque_frag.h"
 #include "render/shaders/generated/cinema_aux_vert.h"
 #include "render/shaders/generated/cinema_bilateral_frag.h"
@@ -482,7 +483,7 @@ void CinemaPipelines::release(SDL_GPUDevice* dev) {
         if (cp) SDL_ReleaseGPUComputePipeline(dev, cp), cp = nullptr;
     };
     relp(pipe_aux_back_), relp(pipe_aux_none_), relp(pipe_aux_front_);
-    relp(pipe_aux_opaque_back_), relp(pipe_aux_opaque_none_), relp(pipe_aux_opaque_front_), relp(pipe_emissive_);
+    relp(pipe_aux_opaque_back_), relp(pipe_aux_opaque_none_), relp(pipe_aux_opaque_front_), relp(pipe_aux_decal_), relp(pipe_emissive_);
     relp(pipe_csm_back_), relp(pipe_csm_none_), relp(pipe_shadow_eval_);
     relp(pipe_lighting_), relp(pipe_lighting_nort_), relp(pipe_ssgi_);
     relp(pipe_gtao_), relp(pipe_veil_), relp(pipe_spray_), relp(pipe_spray_drops_), relp(pipe_spray_comp_), relp(pipe_bilat_ao_), relp(pipe_bilat_hdr_), relp(pipe_bilat_rgba16f_);
@@ -493,7 +494,7 @@ void CinemaPipelines::release(SDL_GPUDevice* dev) {
     relc(pipe_fluid_div_), relc(pipe_fluid_jacobi_), relc(pipe_fluid_project_);
     relc(pipe_part_spawn_), relc(pipe_part_step_), relc(pipe_autoexp_), relc(pipe_light_cull_);
 
-    rels(vs_quad_), rels(vs_aux_), rels(fs_aux_), rels(fs_aux_opaque_), rels(vs_emissive_), rels(fs_emissive_), rels(vs_shadow_), rels(fs_shadow_), rels(fs_shadow_eval_);
+    rels(vs_quad_), rels(vs_aux_), rels(fs_aux_), rels(fs_aux_opaque_), rels(fs_aux_decal_), rels(vs_emissive_), rels(fs_emissive_), rels(vs_shadow_), rels(fs_shadow_), rels(fs_shadow_eval_);
     rels(fs_lighting_), rels(fs_lighting_nort_), rels(fs_ssgi_), rels(fs_gtao_), rels(fs_veil_), rels(vs_spray_), rels(fs_spray_), rels(fs_spray_drop_), rels(fs_spray_comp_), rels(fs_bilat_);
     rels(fs_half_prep_), rels(fs_half_hdr_);
     rels(fs_dof_), rels(fs_mblur_tile_), rels(fs_mblur_);
@@ -567,6 +568,7 @@ bool CinemaPipelines::build(GpuContext& ctx, const std::atomic<bool>& stop) {
     vs_aux_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_aux_vert), true, 0, 1);
     fs_aux_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_aux_frag), false, 1, 1);
     fs_aux_opaque_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_aux_opaque_frag), false, 1, 1);
+    fs_aux_decal_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_aux_decal_frag), false, 1, 1);
     vs_emissive_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_emissive_vert), true, 0, 1);
     fs_emissive_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_emissive_frag), false, 1, 1);
     vs_shadow_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_shadow_vert), true, 0, 1);
@@ -591,7 +593,7 @@ bool CinemaPipelines::build(GpuContext& ctx, const std::atomic<bool>& stop) {
     fs_bloom_up_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_bloom_up_frag), false, 2, 1);
     fs_composite_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_composite_frag), false, 6, 1);
 
-    if (!vs_quad_ || !vs_aux_ || !fs_aux_ || !fs_aux_opaque_ || !vs_emissive_ || !fs_emissive_ ||
+    if (!vs_quad_ || !vs_aux_ || !fs_aux_ || !fs_aux_opaque_ || !fs_aux_decal_ || !vs_emissive_ || !fs_emissive_ ||
         !vs_shadow_ || !fs_shadow_ || !fs_shadow_eval_ ||
         !fs_lighting_ || !fs_lighting_nort_ || !fs_ssgi_ || !fs_gtao_ || !fs_veil_ || !vs_spray_ || !fs_spray_ || !fs_spray_drop_ ||
         !fs_spray_comp_ || !fs_bilat_ || !fs_half_prep_ || !fs_half_hdr_ || !fs_dof_ || !fs_mblur_tile_ ||
@@ -631,7 +633,7 @@ bool CinemaPipelines::build(GpuContext& ctx, const std::atomic<bool>& stop) {
     // The aux G-buffer pipelines: three targets (normal dn_fmt_, velocity and material RGBA16F, albedo
     // RGBA8) and reversed-Z depth. The opaque variant has no discard, so early depth testing stays on; the
     // alpha variant handles alpha-tested foliage and the own car's clip.
-    auto make_aux_pipe = [&](SDL_GPUCullMode cull, SDL_GPUShader* fs) {
+    auto make_aux_pipe = [&](SDL_GPUCullMode cull, SDL_GPUShader* fs, bool decal = false) {
         SDL_GPUColorTargetDescription cts[3]{};
         cts[0].format = dn_fmt_;
         cts[1].format = kHdr;
@@ -645,8 +647,27 @@ bool CinemaPipelines::build(GpuContext& ctx, const std::atomic<bool>& stop) {
         pi.target_info.num_color_targets = 3;
         pi.target_info.has_depth_stencil_target = true;
         pi.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+        if (decal) {
+            cts[0].blend_state.enable_color_write_mask = cts[1].blend_state.enable_color_write_mask = true; // (none written)
+            SDL_GPUColorTargetBlendState& b = cts[2].blend_state;
+            b.enable_color_write_mask = true; // (the alpha, the metal and road mask, stays the road's)
+            b.color_write_mask = SDL_GPU_COLORCOMPONENT_R | SDL_GPU_COLORCOMPONENT_G | SDL_GPU_COLORCOMPONENT_B;
+            b.enable_blend = true;
+            b.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
+            b.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+            b.color_blend_op = SDL_GPU_BLENDOP_ADD;
+            b.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
+            b.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+            b.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+            pi.depth_stencil_state.enable_depth_write = false;
+            // Towards the eye, as the picture's own overlays (GpuContext's depth_bias on a float buffer).
+            pi.rasterizer_state.enable_depth_bias = true;
+            pi.rasterizer_state.depth_bias_constant_factor = 64.0f;
+            pi.rasterizer_state.depth_bias_slope_factor = 1.0f / 16.0f;
+        }
         return SDL_CreateGPUGraphicsPipeline(dev, &pi);
     };
+    pipe_aux_decal_ = make_aux_pipe(SDL_GPU_CULLMODE_NONE, fs_aux_decal_, true);
     pipe_aux_back_ = make_aux_pipe(SDL_GPU_CULLMODE_BACK, fs_aux_);
     pipe_aux_none_ = make_aux_pipe(SDL_GPU_CULLMODE_NONE, fs_aux_);
     pipe_aux_front_ = make_aux_pipe(SDL_GPU_CULLMODE_FRONT, fs_aux_);
@@ -838,7 +859,7 @@ bool CinemaPipelines::build(GpuContext& ctx, const std::atomic<bool>& stop) {
     pipe_composite_ = make_quad_pipe(dev, vs_quad_, fs_composite_, kCol);
 
     if (stop || !pipe_aux_back_ || !pipe_aux_none_ || !pipe_aux_front_ || !pipe_aux_opaque_back_ || !pipe_aux_opaque_none_ ||
-        !pipe_aux_opaque_front_ || !pipe_emissive_ || !pipe_csm_back_ || !pipe_csm_none_ ||
+        !pipe_aux_opaque_front_ || !pipe_aux_decal_ || !pipe_emissive_ || !pipe_csm_back_ || !pipe_csm_none_ ||
         !pipe_half_prep_ || !pipe_half_hdr_ || !pipe_light_cull_ ||
         !pipe_shadow_eval_ || !pipe_lighting_ || !pipe_lighting_nort_ || !pipe_ssgi_ || !pipe_gtao_ || !pipe_veil_ || !pipe_spray_ ||
         !pipe_spray_drops_ || !pipe_spray_comp_ || !pipe_bilat_ao_ || !pipe_bilat_hdr_ || !pipe_bilat_rgba16f_ || !pipe_dof_ ||
@@ -1186,6 +1207,7 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
         int want_lod;
     };
     const Mat4 pv_mat = has_prev_vp ? prev_vp : vp;
+    bool decals = false; // the last phase: the scenery's blended layers alone, over the albedo (cinema_aux_decal.frag)
     auto draw_mesh = [&](const DrawItem& item, const GpuModel::MeshInfo& mesh, const Mat4& prev_item_tf,
                          const ItemCache& ic) {
         if (ic.want_lod >= 0 && mesh.lod != ic.want_lod) return;
@@ -1228,7 +1250,11 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
             const bool is_car_glass = allow_car_glass &&
                                       ((prim.flags & scene::kGlass) || ((prim.flags & scene::kAlphaBlend) && !(rt_on && is_emissive_lamp))) &&
                                       !(prim.flags & (scene::kAdditive | scene::kAlphaOnly | scene::kMultiplyDest | scene::kDepthOnly));
-            if (prim.flags & (scene::kAlphaBlend | scene::kAdditive | scene::kNoDepthWrite | scene::kAlphaOnly |
+            if (decals) {
+                constexpr u32 kOther = scene::kAdditive | scene::kAlphaOnly | scene::kMultiplyDest | scene::kDepthOnly | scene::kGlass;
+                if (!(prim.flags & scene::kAlphaBlend) || (prim.flags & kOther)) continue;
+                if ((prim.flags & scene::kAlphaTest) && !(prim.flags & scene::kNoDepthWrite)) continue; // (drawn already)
+            } else if (prim.flags & (scene::kAlphaBlend | scene::kAdditive | scene::kNoDepthWrite | scene::kAlphaOnly |
                               scene::kMultiplyDest | scene::kDepthOnly)) {
                 // Alpha-tested cutouts (foliage) are drawn for track scenery (cinema_class 0) only, not cars.
                 const bool is_foliage = (item.cinema_class == 0) && (prim.flags & scene::kAlphaTest) &&
@@ -1248,7 +1274,7 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
             const float aref = (prim.flags & scene::kAlphaTest) ? (prim.alpha_ref >= 0.0f ? prim.alpha_ref : opt.alpha_ref)
                                                                 : (is_car_glass ? 0.14f : 0.0f);
             const bool use_early_z = (aref <= 0.0f) && !mesh_near_far_clip;
-            SDL_GPUGraphicsPipeline* want_pipe = use_early_z
+            SDL_GPUGraphicsPipeline* want_pipe = decals ? pipe_aux_decal_ : use_early_z
                 ? ((prim.flags & scene::kDoubleSided) ? pipe_aux_opaque_none_ : (opt.mirrored ? pipe_aux_opaque_front_ : pipe_aux_opaque_back_))
                 : ((prim.flags & scene::kDoubleSided) ? pipe_aux_none_ : (opt.mirrored ? pipe_aux_front_ : pipe_aux_back_));
             if (want_pipe != bound_pipe) {
@@ -1388,8 +1414,9 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
     };
 
     // Cars first, then the track scenery: the cars' depth lets early depth testing skip the scenery hidden
-    // behind them.
-    for (int phase = 0; phase < 2; ++phase) {
+    // behind them. Then the paint on the ground, over what it lies on.
+    for (int phase = 0; phase < 3; ++phase) {
+        decals = phase == 2;
         for (const DrawItem& item : items) {
             if (!item.model || !item.model->valid() || item.background || item.helper || item.late ||
                 item.depth_reset || item.spin_mask_shape || item.alpha < 0.99f || item.cinema_class == 2 ||

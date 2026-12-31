@@ -189,6 +189,7 @@ struct CinemaPipelines {
     SDL_GPUShader* vs_aux_ = nullptr;
     SDL_GPUShader* fs_aux_ = nullptr;
     SDL_GPUShader* fs_aux_opaque_ = nullptr;
+    SDL_GPUShader* fs_aux_decal_ = nullptr;
     SDL_GPUShader* vs_emissive_ = nullptr;
     SDL_GPUShader* fs_emissive_ = nullptr;
     SDL_GPUShader* vs_shadow_ = nullptr;
@@ -220,6 +221,7 @@ struct CinemaPipelines {
     SDL_GPUGraphicsPipeline* pipe_aux_opaque_back_ = nullptr;
     SDL_GPUGraphicsPipeline* pipe_aux_opaque_none_ = nullptr;
     SDL_GPUGraphicsPipeline* pipe_aux_opaque_front_ = nullptr;
+    SDL_GPUGraphicsPipeline* pipe_aux_decal_ = nullptr; // the ground's paint over the albedo alone
     SDL_GPUGraphicsPipeline* pipe_emissive_ = nullptr;
     SDL_GPUGraphicsPipeline* pipe_csm_back_ = nullptr;
     SDL_GPUGraphicsPipeline* pipe_csm_none_ = nullptr;
