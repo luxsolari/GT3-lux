@@ -552,6 +552,8 @@ through one transfer buffer. A `GpuModel`'s per-frame updates
 (`update_vertices`, `update_geometry`) go through a transfer buffer the model
 keeps (mapped with cycling) and one command buffer per update;
 `update_geometry` skips the index buffer when its contents did not change.
+A `GpuModel` made from another (`shape`) and a list of pictures draws the same buffers with those textures in
+place of the shape's; the shape must outlive it.
 
 Pipelines (one per `PipelineKey`: blend, cull, depth write, alpha write, coverage, lines) are
 created on first use and cached in `GpuContext`. SDL 3.4's Vulkan backend has no pipeline

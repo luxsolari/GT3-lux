@@ -1,5 +1,11 @@
 # Journal
 
+## 2026-12-31 — A model drawn in other pictures
+
+- `GpuModel(ctx, shape, pictures)`: another model's buffers and textures with some textures replaced, for the same wheel on another tire. It releases only what it replaced; the `shape` must outlive it and must not change its geometry or textures. Nothing in this engine's own game uses it yet.
+- Verified: this engine's tests, none failed (394 skipped, no disc); stills through GT4 Apex-Spec on Windows (Vulkan). Metal not looked at.
+- Files: `src/render/gpu_model.{h,cpp}`, `docs/dev/RENDERING.md`.
+
 ## 2026-12-31 — Rear lamps, stickers, rims and clear coat at night; surface maps without ray tracing
 
 - `lamp_glows`: rear lamps of a running car keep a least size on screen (4.5 % of the picture's height, less from 60 to 300 m).

@@ -36,6 +36,14 @@ public:
     // A model whose geometry changes (update_geometry), drawn with `textures`' textures (shared:
     // that model must outlive this one; texture indices are its). Empty until the first update.
     GpuModel(GpuContext& ctx, const GpuModel& textures);
+    // `shape` in other pictures (a car's wheel on another tire): its buffers, meshes and other textures, which it must
+    // outlive this one for, with the textures at these indices replaced. On the thread that draws, once `shape` is
+    // uploaded; for a model whose geometry and textures do not change.
+    struct Picture {
+        size_t index = 0;
+        const scene::Texture* texture = nullptr;
+    };
+    GpuModel(GpuContext& ctx, const GpuModel& shape, const std::vector<Picture>& pictures);
     ~GpuModel();
     GpuModel(const GpuModel&) = delete;
     GpuModel& operator=(const GpuModel&) = delete;
@@ -277,6 +285,8 @@ private:
     std::vector<TextureInfo> textures_;
     bool glows_ = false; // has_glow
     std::vector<std::unique_ptr<IndexedTexture>> indexed_; // by texture index; null for the others
+    std::vector<size_t> replaced_; // of a `shape`'s: the textures that are its own
+    bool borrows_ = false;         // the buffers and the other textures are the `shape`'s
     const GpuModel* texture_source_ = nullptr; // the model whose textures this one draws with
     u32 vertex_capacity_ = 0, index_capacity_ = 0; // update_geometry's buffers (bytes)
     size_t vertex_count_ = 0;

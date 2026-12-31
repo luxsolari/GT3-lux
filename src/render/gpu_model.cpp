@@ -637,7 +637,34 @@ bool GpuModel::rt_blas_pending() const {
     return rt_build_ && !rt_build_->done.load(std::memory_order_acquire);
 }
 
+GpuModel::GpuModel(GpuContext& ctx, const GpuModel& shape, const std::vector<Picture>& pictures)
+    : ctx_(&ctx), device_(shape.device_), vertices_(shape.vertices_), indices_(shape.indices_), meshes_(shape.meshes_),
+      node_start_(shape.node_start_), node_meshes_(shape.node_meshes_), textures_(shape.textures()), glows_(shape.glows_),
+      vertex_count_(shape.vertex_count_), index16_(shape.index16_), index_baked_(shape.index_baked_), rt_build_(shape.rt_build_) {
+    borrows_ = true;
+    Uploader up(device_, ctx_->compressed_format());
+    for (const Picture& p : pictures) {
+        const scene::Texture* t = p.texture;
+        if (p.index >= textures_.size() || !t || !t->width || !t->height || t->rgba.size() != size_t(t->width) * t->height) continue;
+        const std::array<u64, 2> hash = t->rgba.hash();
+        bool compressed = false;
+        SDL_GPUTexture* const made = ctx_->acquire_texture(up, t->width, t->height, t->rgba.data(), &hash, !t->no_mips && !t->nearest, &compressed, t->coverage_ref);
+        if (!made) continue;
+        TextureInfo& ti = textures_[p.index];
+        ti = {};
+        ti.clamp_u = t->clamp_u, ti.clamp_v = t->clamp_v, ti.no_mips = t->no_mips, ti.coverage_ref = t->coverage_ref;
+        ti.texture = made, ti.compressed = compressed, ti.width = t->width, ti.height = t->height;
+        ti.min_alpha = texture_min_alpha(t->rgba.data(), t->rgba.size());
+        replaced_.push_back(p.index);
+    }
+    if (!up.submit()) LOG_WARN("Model upload failed: %s", SDL_GetError());
+}
+
 GpuModel::~GpuModel() {
+    if (borrows_) {
+        for (const size_t i : replaced_) ctx_->release_texture(textures_[i].texture);
+        return;
+    }
     flush(); // (the textures it has made may be shared already)
     if (staging_) SDL_ReleaseGPUTransferBuffer(device_, staging_);
     if (vertices_) SDL_ReleaseGPUBuffer(device_, vertices_);
