@@ -102,7 +102,17 @@ void main() {
     vec3 shade = u.inv_res.z > 0.0 ? v_color_rgb * u.inv_res.z : vec3(1.0);
     // Only the lamps and relights read this colour. On the road, painted shadows (trees, bridges) are brought up to a
     // least brightness, or a headlamp's beam would sink into them; their tint stays.
-    if (mat_class > 0.25 && mat_class < 0.65) shade *= max(1.0, 0.75 / max(dot(shade, vec3(0.2126, 0.7152, 0.0722)), 0.05));
+    if (u.inv_res.z > 0.0 && mat_class < 0.65) {
+        float shade_l = dot(shade, vec3(0.2126, 0.7152, 0.0722));
+        if (mat_class > 0.25) {
+            shade *= max(1.0, 0.75 / max(shade_l, 0.05));
+        } else if (u.params.x <= 0.0) {
+            // Walls and roofs too: a tunnel's baked darkness is the want of light, not the masonry's colour, and with it every
+            // texel fell to the lamps' least albedo, one flat grey. Added, not scaled: near black, a colour's last step or two
+            // would come out as a red or a blue wall. Not foliage (cutouts), whose baked shade is its shape.
+            shade += vec3(max(0.60 - shade_l, 0.0));
+        }
+    }
     vec3 surf_alb = clamp(tex.rgb * u.mat_diff.rgb * shade, vec3(0.0), vec3(1.0));
     // R10G10B10A2_UNORM: 4 bytes a pixel, half of RGBA16F.
     o_dn = vec4(n * 0.5 + 0.5, 1.0);

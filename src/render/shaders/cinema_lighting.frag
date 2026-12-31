@@ -343,7 +343,7 @@ void main() {
     // With ray tracing on (rt_info.x >= 0.5) the materials take their ray-traced tuning; off, the pass is as without it.
     bool rt_on = RT_MODE >= 0.5;
     // (a floor just above black: a higher one turns asphalt, foliage and shaded walls one flat grey under lamps)
-    vec3 albedo = max(srgb_to_lin(alb_tex.rgb), vec3(0.002));
+    vec3 albedo = max(srgb_to_lin(alb_tex.rgb), vec3(0.0005));
     bool is_road      = (mat_class > 0.25 && mat_class < 0.65);
     bool is_car_paint = (mat_class >= 0.95 && mat_class < 1.5);
     bool is_car_glass = (mat_class >= 1.5);
@@ -527,7 +527,17 @@ void main() {
         // Relief for the lamps' light only: the albedo's brightness read as height (dark joints sunk), tilting the normal.
         // Headlamps sit by the eye and light a flat polygon head on, and these courses have no normal maps. Faded out with
         // distance, where the texels are finer than the pixels and it would shimmer.
-        vec3 N_relief = N_world;
+        // For their highlights a normal and a gloss of their own, read from the same brightness: a flat polygon with one
+        // roughness shines like polished plastic.
+        vec3 N_relief = N_world, N_gloss = N_world;
+        bool dry_road = is_road && u.sun_dir_view.w <= 0.5;
+        // Dry asphalt scatters; the binder and the paint on it are smoother. (Full gloss laid a grey veil over the road under
+        // trackside lamps: more light than the asphalt's own colour gave back.)
+        float painted = smoothstep(0.10, 0.40, max_alb);
+        // Scenery by its colour too: soot-dark masonry hardly shines, or a tunnel's lamps grey its walls.
+        float gloss = dry_road ? mix(0.16, 0.55, painted)
+                    : (is_car || is_road) ? 1.0 : mix(0.10, 1.0, smoothstep(0.01, 0.30, max_alb));
+        float gloss_rough = dry_road ? clamp(max(rough, mix(0.84, 0.60, painted)), 0.0, 0.95) : rough;
         float relief_fade = is_car ? 0.0 : 1.0 - smoothstep(20.0, 45.0, depth);
         if (relief_fade > 0.0) {
             const vec3 kLum = vec3(0.2126, 0.7152, 0.0722);
@@ -542,6 +552,12 @@ void main() {
             vec3 tu = normalize(cam_u - N_world * dot(cam_u, N_world));
             vec2 slope = clamp(vec2(hr - hl, ht - hb) * 6.0, vec2(-1.2), vec2(1.2)) * relief_fade;
             N_relief = normalize(N_world - tr * slope.x - tu * slope.y);
+            // (a steep step is an edge of paint, not of the surface: it would draw a dark line around it)
+            vec2 grain = slope / (1.0 + 6.0 * dot(slope, slope));
+            N_gloss = normalize(N_world - tr * grain.x - tu * grain.y);
+            // Texels darker than those around them are joints and pits: they shine less, the raised grain more.
+            float raised = sqrt(dot(albedo, kLum)) - 0.25 * (hl + hr + ht + hb);
+            gloss *= mix(1.0, clamp(1.0 + 9.0 * raised, 0.25, 1.75), relief_fade);
         }
 
         uvec2 rt_vis_uniform = uvec2(0xFFFFFFFFu);
@@ -670,30 +686,29 @@ void main() {
                 dyn_spec += do_rt_light_sh ? (under * s_base * 0.32 + s_coat * 0.45) * rad_spec
                                            : (under * s_base * 0.85 + s_coat * 1.15) * rad_spec;
             } else if (is_car_glass) {
-                // With ray tracing: tinted glass as a pure specular reflector, no diffuse scatter.
+                // Tinted glass: a pure specular reflector. (A little diffuse scatter turned windows solid grey under trackside lamps.)
                 vec3 unused_F;
                 vec3 s_glass = cook_torrance_spec_area(N_world, V_world, L, 0.05, vec3(do_rt_light_sh ? 0.045 : 0.06), light_r, d, unused_F);
-                if (!do_rt_light_sh) dyn_diff += diff * rad_diff;
                 dyn_spec += s_glass * (do_rt_light_sh ? 0.65 : 1.15) * rad_spec;
             } else if (is_road) {
                 float road_spec_w = u.sun_dir_view.w > 0.5 ? 1.25 : 0.38;
                 vec3 unused_F;
-                vec3 s_road = cook_torrance_spec_area(N_world, V_world, L, rough, vec3(0.035), light_r, d, unused_F);
+                vec3 s_road = cook_torrance_spec_area(N_gloss, V_world, L, gloss_rough, vec3(0.035), light_r, d, unused_F);
                 // Subtle lane-paint retroreflectivity only at mid-to-far range so close tarmac never blooms.
                 float retro = is_headlight
                     ? (pow(max(dot(V_world, L), 0.0), 18.0) * smoothstep(0.28, 0.68, max_alb) * smoothstep(8.0, 18.0, d) * 0.35)
                     : 0.0;
                 dyn_diff += (diff + albedo * retro * ndl_eff) * rad_diff;
-                dyn_spec += s_road * road_spec_w * rad_diff;
+                dyn_spec += s_road * (road_spec_w * gloss) * rad_diff;
             } else {
                 // Matte: car trim/tires/wheels and trackside concrete barriers, walls, and distance boards.
-                vec3 s_matte = cook_torrance_spec(N_world, V_world, L, max(rough, do_rt_light_sh ? 0.68 : 0.65), vec3(do_rt_light_sh ? 0.022 : 0.025));
+                vec3 s_matte = cook_torrance_spec(N_gloss, V_world, L, max(rough, do_rt_light_sh ? 0.68 : 0.65), vec3(do_rt_light_sh ? 0.022 : 0.025));
                 // Subtle distance-sign retroreflectivity only at >= 14 m on non-car surfaces so close walls never wash out.
                 float retro = (!is_car && is_headlight)
                     ? (pow(max(dot(V_world, L), 0.0), 20.0) * smoothstep(0.35, 0.78, max_alb) * smoothstep(12.0, 24.0, d) * 0.30)
                     : 0.0;
                 dyn_diff += (diff + albedo * retro * ndl_eff) * rad_diff;
-                dyn_spec += s_matte * (do_rt_light_sh ? 0.18 : 0.22) * rad_diff;
+                dyn_spec += s_matte * ((do_rt_light_sh ? 0.18 : 0.22) * gloss) * rad_diff;
             }
             if (is_car && is_headlight) {
                 car_head += dyn_diff - diff_before;

@@ -1,5 +1,17 @@
 # Journal
 
+## 2026-12-31 — Dry road, tunnels and glass no longer grey under lamps
+
+- `cinema_lighting.frag`: the lamps' highlight on a dry road is weaker and rougher (paint on it less so), and highlights on road and scenery take a normal and a gloss from the albedo's brightness, within 45 m. Before, over half the light on a road under trackside lamps was colorless highlight. Every night race's dry roads change; wet roads and car paint do not.
+- `cinema_aux.frag`: baked shade under 0.6 is lifted out of walls' and roofs' albedo (the road had this already). In tunnels the albedo fell under the lamps' floor and every texel was the same grey; the floor went from 0.002 to 0.0005. The lift is added, not scaled: scaling turned nearly black vertex colors red and blue. Foliage (cutouts) keeps its shade, or it glows.
+- Scenery's highlight follows its albedo: dark masonry hardly shines.
+- Windows scatter no light in either mode; without ray tracing they turned solid grey under strong lamps.
+- Ruled out as causes, by leaving each out: bloom, SSGI, the diffuse rolloff. Applying the rolloff to the light instead of the lit color made paint greyer.
+- Pitfall: a normal from brightness draws a dark outline around painted lines; steep steps are damped (`grain`).
+- The four headers were made without `spirv-opt`, as before.
+- Verified: stills through GT4 Apex-Spec on Windows (Vulkan), ray tracing on and off; this engine's tests, none failed (394 skipped, no disc). Metal and this engine's own game not looked at.
+- Files: `src/render/shaders/cinema_lighting.frag`, `cinema_aux.frag` and their headers.
+
 ## 2026-12-31 — 64 lights a frame
 
 - `render::kMaxCinemaLights`, was 48. The tiles' and the visibility masks already held 64 bits; three shaders hold the same number (`cinema_lighting.frag`, `cinema_light_cull.comp`, `cinema_rt_shadow.comp`). 64 is the end for this layout: more needs a third mask word, and the lighting pass's uniform block is at 3456 of the 4096 bytes SDL allows (asserted in `cinema_pass.cpp`).
