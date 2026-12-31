@@ -1,5 +1,15 @@
 # Journal
 
+## 2026-12-31 — The see-through ghost car under full lighting
+
+- The optional passes took an item with `half_samples` for solid: the surface record holds one sample a pixel, and the lamps then lit the ghost in full.
+- `cinema_aux.frag`: such an item is written in every other column alone and marked in the normal's alpha. `cinema_lighting.frag` evens out each pair of columns after the lighting: half the item's light, half that of what is behind it. Without MSAA this also removes the dither's dots.
+- It casts no shadow in these passes, is not in the ray tracing tree, and has no lamp glow: its far lamps shone through its body in the columns it leaves free.
+- Ruled out: leaving it out of the record (gone at night, as only lamps light the picture then); marking it over the surface behind and brightening its unlit picture (blue and flat, the hour's grade takes the other colors).
+- The four headers were made without `spirv-opt`, as before.
+- Verified through GT4 Apex-Spec on Windows (Vulkan): its test `ghost_see_through_under_the_lamps` and stills. Not run: this engine's own tests. Metal not looked at.
+- Files: `src/render/{cinema_pass,rt_bvh}.cpp`, `src/render/view3d.h`, `src/render/shaders/cinema_{aux,lighting}.frag`.
+
 ## 2026-12-31 — A model drawn in other pictures
 
 - `GpuModel(ctx, shape, pictures)`: another model's buffers and textures with some textures replaced, for the same wheel on another tire. It releases only what it replaced; the `shape` must outlive it and must not change its geometry or textures. Nothing in this engine's own game uses it yet.

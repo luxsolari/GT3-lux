@@ -3,7 +3,7 @@
 layout(early_fragment_tests) in;
 #endif
 // The aux G-buffer, four targets:
-//   o_dn  (R10G10B10A2_UNORM): the view-space unit normal * 0.5 + 0.5
+//   o_dn  (R10G10B10A2_UNORM): the view-space unit normal * 0.5 + 0.5, a 1, 0 on a see-through item (the ghost car)
 //   o_vm  (RGBA16F): xy the screen-space velocity in UV units, z roughness, w the material class (0 scenery,
 //         0.5 road, 0.85 car matte parts, 1 car paint, 2 car glass)
 //   o_alb (RGBA8): rgb the texture's albedo, a the metallic or clearcoat mask
@@ -21,7 +21,8 @@ layout(set = 2, binding = 0) uniform sampler2D u_tex;
 layout(set = 2, binding = 1) uniform sampler2D u_relief; // scene/surface_maps.h: rg the slope along u and v, b the gloss
 
 layout(set = 3, binding = 0) uniform AuxFragUniforms {
-    vec4 params;   // x: alpha reference (<= 0: off), y: roughness, z: material class (as o_vm.w), w: 1 = has prev_mvp
+    vec4 params;   // x: alpha reference (<= 0: off), y: roughness, z: material class (as o_vm.w), w: 1 = has prev_mvp, + 2 = see-through:
+                   // every other column alone
     vec4 view_up;  // xyz: world +Y in view space; w: on cars the clearcoat/metal mask, on scenery 1 = wet road
     vec4 inv_res;  // xy: 1/w, 1/h; z: the vertex colour's factor on the albedo (0: not used); w: 1 = u_relief is there
     vec4 mat_diff; // rgb: diffuse tint (the car's paint); w: 1 = clearcoat mask from tex.a * v_color_a,
@@ -40,12 +41,16 @@ vec2 octahedral(vec3 n) {
 }
 
 void main() {
+    bool columns = u.params.w > 1.5;
     vec3 px = dFdx(v_view_pos), py = dFdy(v_view_pos);
     vec2 tx = dFdx(v_uv), ty = dFdy(v_uv);
 #ifndef AUX_OPAQUE
     if (v_clip_info.x > 0.0 || v_clip_info.y > 0.0) discard;
 #endif
     vec4 tex = texture(u_tex, v_uv);
+#ifndef AUX_OPAQUE
+    if (columns && (int(gl_FragCoord.x) & 1) == 0) discard;
+#endif
 #ifndef AUX_OPAQUE
     if (u.params.x > 0.0) {
         if (tex.a * v_color_a <= u.params.x) discard;
@@ -70,7 +75,7 @@ void main() {
 
     // The velocity per pixel, from the undivided previous clip position (no matrix in the fragment shader).
     vec2 vel = vec2(0.0);
-    if (u.params.w > 0.5 && v_prev_clip.w > 0.05) {
+    if (mod(u.params.w, 2.0) > 0.5 && v_prev_clip.w > 0.05) {
         vec2 cur_uv = gl_FragCoord.xy * u.inv_res.xy;
         vec2 prev_ndc = v_prev_clip.xy / v_prev_clip.w;
         vec2 prev_uv = vec2(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
@@ -138,7 +143,7 @@ void main() {
     }
     vec3 surf_alb = clamp(tex.rgb * u.mat_diff.rgb * shade, vec3(0.0), vec3(1.0));
     // R10G10B10A2_UNORM: 4 bytes a pixel, half of RGBA16F.
-    o_dn = vec4(n * 0.5 + 0.5, 1.0);
+    o_dn = vec4(n * 0.5 + 0.5, columns ? 0.0 : 1.0);
     o_vm = vec4(vel, roughness, mat_class);
     o_alb = vec4(surf_alb, clamp(metal_mask, 0.0, 1.0));
     o_sf = vec4(0.0);

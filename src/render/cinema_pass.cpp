@@ -1283,7 +1283,9 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
             }
             const float aref = (prim.flags & scene::kAlphaTest) ? (prim.alpha_ref >= 0.0f ? prim.alpha_ref : opt.alpha_ref)
                                                                 : (is_car_glass ? 0.14f : is_cut_rim ? 0.5f : 0.0f);
-            const bool use_early_z = (aref <= 0.0f) && !mesh_near_far_clip;
+            // The ghost car (DrawItem::half_samples) stands in every other column, between what is behind it.
+            const bool columns = item.half_samples != 0;
+            const bool use_early_z = (aref <= 0.0f) && !mesh_near_far_clip && !columns;
             SDL_GPUGraphicsPipeline* want_pipe = decals ? pipe_aux_decal_ : use_early_z
                 ? ((prim.flags & scene::kDoubleSided) ? pipe_aux_opaque_none_ : (opt.mirrored ? pipe_aux_opaque_front_ : pipe_aux_opaque_back_))
                 : ((prim.flags & scene::kDoubleSided) ? pipe_aux_none_ : (opt.mirrored ? pipe_aux_front_ : pipe_aux_back_));
@@ -1369,7 +1371,7 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
             fu.params[0] = aref;
             fu.params[1] = roughness;
             fu.params[2] = mat_class;
-            fu.params[3] = has_prev_vp ? 1.0f : 0.0f;
+            fu.params[3] = (has_prev_vp ? 1.0f : 0.0f) + (columns ? 2.0f : 0.0f);
             fu.view_up[0] = view_up.x;
             fu.view_up[1] = view_up.y;
             fu.view_up[2] = view_up.z;
@@ -1531,7 +1533,7 @@ void CinemaPass::encode_emissive(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* hdr_
         const bool scenery = item.model && item.cinema_class == 0 && opt.cinema.scenery_glow > 0.0f && item.model->has_glow() &&
                              !item.background && !item.helper && !item.spin_mask_shape;
         if (!item.model || !item.model->valid() || (item.cinema_class != 1 && item.cinema_class != 3 && !scenery) ||
-            item.alpha < 0.01f)
+            item.alpha < 0.01f || item.half_samples) // (the ghost car's far lamps would shine through it: it hides them in every other column alone)
             continue;
         const int want_lod = item.lod == -1 ? -1 : (item.lod >= 0 ? item.lod : opt.lod);
         const auto& textures = item.model->textures();
@@ -1786,7 +1788,7 @@ void CinemaPass::encode_csm(SDL_GPUCommandBuffer* cmd, const Mat4& view, const V
 
         for (const DrawItem& item : items) {
             if (!item.model || !item.model->valid() || item.background || item.helper || item.late ||
-                item.depth_reset || item.spin_mask_shape || item.alpha < (want_cars ? 0.99f : 0.50f))
+                item.depth_reset || item.spin_mask_shape || item.half_samples || item.alpha < (want_cars ? 0.99f : 0.50f))
                 continue;
             const bool is_car_caster = (item.cinema_class == 2 || item.cinema_class == 3);
             const bool is_scenery_caster = (item.cinema_class == 0);

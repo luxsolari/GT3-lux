@@ -977,7 +977,7 @@ bool RtScene::update(SDL_GPUCommandBuffer* cmd, std::span<const DrawItem> items,
         if (item.background || item.depth_reset || item.late || item.spin_mask_shape) return false;
         // Skip CSM-only duplicate casters (class 2) and smoke/spray (class 4).
         if (item.cinema_class == 2 || item.cinema_class == 4) return false;
-        if (item.alpha < 0.99f || item.fade < 0.5f) return false;
+        if (item.alpha < 0.99f || item.fade < 0.5f || item.half_samples) return false; // (nor the ghost car)
         if (item.modelview_scale < 0.5f || item.depth_scale < 0.5f) return false;
         return true;
     };

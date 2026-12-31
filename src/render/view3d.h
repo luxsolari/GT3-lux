@@ -515,6 +515,8 @@ struct DrawItem {
     // With MSAA (and sample masks: not OpenGL ES): instead of fade's dither, the item writes half of each pixel's
     // samples, 1 the even ones, 2 the odd ones (model.frag's HALF_SAMPLES variant), depth test and writes kept: the
     // ghost car, as GT3's every other row (presentation §G11). 0: off.
+    // The optional passes' record of the surfaces has one sample a pixel: there the item stands in every other column, and
+    // cinema_lighting.frag takes the mean of the two columns' light.
     u8 half_samples = 0;
     // The item's transform the frame before, for the optional passes' motion vectors (motion blur). Unset: the same
     // as `transform`.

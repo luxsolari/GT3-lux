@@ -290,7 +290,7 @@ vec4 sample_rt_refl_bilat(vec2 uv, float cd, vec3 cn) {
     return acc / max(wsum, 1e-5);
 }
 
-void main() {
+void light_pixel() {
     vec4 base_raw = texture(u_scene, min(v_uv * u.src_uv_scale.xy, u.src_uv_scale.zw));
     // Half a step added back to non-zero RGBA8 pixels (the 8-bit target rounds down), so mid tones match the HDR
     // target.
@@ -775,4 +775,16 @@ void main() {
     }
 
     o_hdr = vec4(max(hdr, vec3(0.0)), base_raw.a);
+}
+
+void main() {
+    light_pixel();
+    // The ghost car (DrawItem::half_samples) is in every other column of the record alone (cinema_aux.frag, marked in the
+    // normal's alpha), what is behind it in the rest: the mean of the two columns is half the one and half the other.
+    // (Without MSAA the picture itself has it in half of the pixels, one of each pair: the mean mixes those too.)
+    vec3 lit = min(o_hdr.rgb, vec3(64.0)); // (a mirror-sharp glint overflows: no infinities below)
+    vec3 across = dFdxFine(lit);           // (outside every branch: from the other column of this pair)
+    ivec2 px = ivec2(gl_FragCoord.xy);
+    if (min(texelFetch(u_dn, px, 0).a, texelFetch(u_dn, ivec2(px.x ^ 1, px.y), 0).a) < 0.5)
+        o_hdr.rgb = max(lit + across * ((px.x & 1) == 0 ? 0.5 : -0.5), vec3(0.0));
 }
