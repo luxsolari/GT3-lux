@@ -1,5 +1,12 @@
 # Journal
 
+## 2026-12-30 — Synced with upstream (car picker filters, course package pictures)
+
+- Merged `upstream/master` (8ccf6dec, 7 commits), no conflicts. Brings filter/sort by stock figures in the creators' car picker, and course package PNGs that no longer depend on the system's zlib.
+- Verified: Windows Release build; `gt3r_tests` without a disc, 0 failures, 394 skipped.
+- Open: the new picker not seen on screen; online course downloads not tried.
+- Files: `src/app/lobby_pickers.*`, `src/app/picker_stats.h`, `src/base/course_deflate.cc`, `cmake/Dependencies.cmake`.
+
 ## 2026-12-30 — Screenshot round: tail lamps, near-car light, dust, bonnet
 
 - Tail lamps had only a halo unless braking, so read as off after dark. CarLampGlows::Car::running adds a glow at 0.35 of a brake lamp's. The earlier check used braking grid cars and missed this.
