@@ -626,6 +626,7 @@ uses a slightly depth-biased projection, so it works without
 `scene/surface_maps.h` makes two maps from a texture's own picture as its model loads; the games ship none, and nothing is
 stored. A texture pack's picture gives finer ones. `scene::Texture::relief` and `glow` hold them, `GpuModel` uploads them, and
 only full lighting reads them. A game asks for them per model (`make_relief_maps`, `add_glow`); without them everything is as before.
+Nothing in them is traced: `GpuContext::set_surface_maps` is a switch of its own, whatever ray tracing is set to.
 
 - **Relief** (r, g the slope along u and v, b the gloss): brightness against that around it, read as height. Broad stains and
   strong colors stay flat. `cinema_aux.frag` turns the slope into a normal through the screen's derivatives of position and

@@ -309,6 +309,10 @@ public:
     // loads a race's models.
     void set_ray_tracing(bool on) { ray_tracing_ = on; }
     bool ray_tracing() const { return ray_tracing_; }
+    // The scenery loaded from now on gets the maps full lighting reads under the lamps (scene/surface_maps.h). Nothing of
+    // them is traced: they are there with ray tracing off too.
+    void set_surface_maps(bool on) { surface_maps_ = on; }
+    bool surface_maps() const { return surface_maps_ && cinema_supported(); }
     // Block-compressed textures for large opaque pictures ([video] texture_compression). The format is the first of BC7,
     // ASTC 4x4 and BC3 the device offers and draws right: each is tried with a picture of known texels
     // (check_block_format) the first time the setting is on. Not supported: none left.
@@ -510,6 +514,7 @@ private:
     SDL_GPUDevice* device_ = nullptr;
     bool gles_ = false;
     bool ray_tracing_ = false;
+    bool surface_maps_ = false;
     bool anisotropy_ = true; // the device was created with anisotropic filtering
     int aniso_level_ = 4;    // the samplers' anisotropy (when anisotropy_)
     int aniso_max_ = 16;     // the device's limit (SDL_GPU: 16 wherever it has anisotropy)

@@ -57,7 +57,7 @@ layout(set = 2, binding = 0) uniform RtReflectUBO {
     vec4 light_pos[kMaxRtLights];
     vec4 light_dir[kMaxRtLights];
     vec4 light_col[kMaxRtLights];
-    uvec4 rt_extra;     // x: car_tlas_root, y: frame_idx, z: do_sun_shadows, w: reserved
+    uvec4 rt_extra;     // x: car_tlas_root, y: frame_idx, z: do_sun_shadows, w: night_dim (float bits)
 } u;
 
 vec3 safe_inv(vec3 d) {
@@ -419,6 +419,11 @@ vec3 shade_hit(HitInfo h, vec3 r_orig, vec3 r_dir) {
             rad += hemi * fres * mix(0.65, 1.0, sun_vis);
         }
     }
+
+    // A day course darkened to night: what is not lit by a lamp is dark in the mirror as it is in the picture.
+    // (A car's lamps shine on.)
+    float dim = uintBitsToFloat(u.rt_extra.w);
+    rad = is_car ? (rad - emit) * (1.0 - dim) + emit : rad * (1.0 - dim);
 
     // Dynamic headlight / taillight illumination on the reflected surface (car lights come first in u.light_pos).
     int n_lights = min(int(u.extra.z + 0.5), 16);

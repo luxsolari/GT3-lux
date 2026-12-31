@@ -437,7 +437,7 @@ void CarLampGlows::add(render::ScreenBatch& b, const SDL_FRect& rect, const rend
     int kept = 0;
     // `glow`: head and brake lamps, and tail lamps whose record asks for it (a mod car's "glow 1"; other tail
     // lamps get only the halo); `I` the brake factor.
-    auto lamp = [&](const Car& car, const CarLampRecord& l, bool glow, float I) {
+    auto lamp = [&](const Car& car, const CarLampRecord& l, bool glow, float I, bool rear) {
         if (kept >= 100) return;
         // Screen test at the test point: in front, within the max distance, the square of
         // halo x max(a, b) on screen.
@@ -446,7 +446,15 @@ void CarLampGlows::add(render::ScreenBatch& b, const SDL_FRect& rect, const rend
         float tz = -tv.z;
         if (tz <= 0 || tz > ty.max_dist) return;
         float tpx = fr.screen_x(tv.x, tz, rect.x, rect.w), tpy = fr.screen_y(tv.y, tz, rect.y, rect.h);
-        float hr = ty.halo * std::max(l.a, l.b) * fr.per_metre(tz, rect.h);
+        // A lit rear lamp's glow (ours) keeps a least size on screen: the program's is in metres, so a car followed at 50 m
+        // through a chase camera's wide lens had none, and through a replay's long one all of it.
+        float grow = 1;
+        if (rear && car.running > 0 && ty.glow * l.a > 0) {
+            const float least = kRearGlow * rect.h * size * (1.0f - 0.6f * std::clamp((tz - 60.0f) / 240.0f, 0.0f, 1.0f));
+            grow = std::max(1.0f, least / (ty.glow * l.a * fr.per_metre(tz, rect.h)));
+            I *= 1.0f + kRearGain * std::clamp((grow - 1.0f) / 2.0f, 0.0f, 1.0f) * car.running;
+        }
+        float hr = ty.halo * grow * std::max(l.a, l.b) * fr.per_metre(tz, rect.h);
         if (tpx - hr > rect.x + rect.w || tpx + hr < rect.x || tpy - hr > rect.y + rect.h || tpy + hr < rect.y) return;
         ++kept;
         const bool bar = std::fabs(l.a - l.b) >= 0.01f;
@@ -481,9 +489,9 @@ void CarLampGlows::add(render::ScreenBatch& b, const SDL_FRect& rect, const rend
             float vis = box_visibility(tpx, tpy, tz, rect, fr, view, eye, blocked, hist, &l, car.slot);
             float k = D * I;
             if (vis > 0 && k > 0 && !flare_.empty()) {
-                flare_.add(b, fr, rect, gv.x * f, gv.y * f, zp, ty.glow * l.a, {col[0] * k, col[1] * k, col[2] * k}, vis);
+                flare_.add(b, fr, rect, gv.x * f, gv.y * f, zp, ty.glow * grow * l.a, {col[0] * k, col[1] * k, col[2] * k}, vis);
             } else if (vis > 0 && k > 0 && glow_.valid()) { // stand-in sprite
-                float glow_r = ty.glow * l.a * 1.17f * per_m;
+                float glow_r = ty.glow * grow * l.a * 1.17f * per_m;
                 const float rgb[3] = {c8(col[0] * k * vis), c8(col[1] * k * vis), c8(col[2] * k * vis)};
                 add_sprite(b, glow_, px, py, glow_r, glow_r, rgb);
             }
@@ -493,14 +501,14 @@ void CarLampGlows::add(render::ScreenBatch& b, const SDL_FRect& rect, const rend
         // ellipse turned with the lamp's x axis (fn_0019B6B0 / fn_002481F0): e = that axis' view-space
         // x and y, v = e ((a - b) + b / |e|) (v = (a, 0) for e = 0), the disc through the matrix with
         // columns H v and H b / |v| (-v.y, v.x).
-        float hx = ty.halo * l.a, hy = hx; // metres
+        float hx = ty.halo * grow * l.a, hy = hx; // metres
         std::array<float, 4> turn{};
         if (bar) {
             const render::Vec3 xa = xdir(car.model, l.xaxis);
             const float ex = view.at(0, 0) * xa.x + view.at(0, 1) * xa.y + view.at(0, 2) * xa.z;
             const float ey = view.at(1, 0) * xa.x + view.at(1, 1) * xa.y + view.at(1, 2) * xa.z;
-            turn = bar_halo(ex, ey, l.a, l.b, ty.halo);
-            hx = std::sqrt(turn[0] * turn[0] + turn[1] * turn[1]), hy = ty.halo * l.b;
+            turn = bar_halo(ex, ey, l.a, l.b, ty.halo * grow);
+            hx = std::sqrt(turn[0] * turn[0] + turn[1] * turn[1]), hy = ty.halo * grow * l.b;
         }
         if (ty.halo_gain > 0 && z > 1 && (hx * per_m > 0.5f || hy * per_m > 0.5f) &&
             (proj || !blocked(eye, eye + (car.model.transform_point(l.pos) - eye) * f))) {
@@ -513,15 +521,15 @@ void CarLampGlows::add(render::ScreenBatch& b, const SDL_FRect& rect, const rend
     };
     for (const Car& car : cars) {
         if (!car.lamps) continue;
-        for (const CarLampRecord& l : car.lamps->head) lamp(car, l, true, 1.0f);
+        for (const CarLampRecord& l : car.lamps->head) lamp(car, l, true, 1.0f, false);
         if (car.k > 0)
             for (const CarLampRecord& l : car.lamps->brake) {
                 float I = l.fade ? car.k : (car.brake_now ? 1.0f : 0.0f);
-                if (I > 0) lamp(car, l, true, I);
+                if (I > 0) lamp(car, l, true, I, true);
             }
         // Running lamps (ours): after dark a tail lamp with only a halo read as off.
         for (const CarLampRecord& l : car.lamps->tail)
-            lamp(car, l, l.glow || car.running > 0, l.glow ? 1.0f : kRunningGlow * car.running);
+            lamp(car, l, l.glow || car.running > 0, l.glow ? 1.0f : kRunningGlow * car.running, true);
     }
 }
 

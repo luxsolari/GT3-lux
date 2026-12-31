@@ -173,6 +173,8 @@ struct CarLampSet {
 class CarLampGlows {
 public:
     static constexpr float kRunningGlow = 0.35f; // a running tail lamp's glow, of a brake lamp's
+    static constexpr float kRearGlow = 0.045f; // the least radius of a lit rear lamp's glow, of the picture's height
+    static constexpr float kRearGain = 1.6f; // how much brighter a glow grown to it is, at most
     static constexpr float kSideGlow = 0.35f; // the least glow of a lit lamp seen off its axis, times that angle's cosine
     // `env0` = slot 32, `flare` = race/flare.bin (empty: a procedural stand-in sprite). `gpu`: the
     // sprites for the 3D views too.

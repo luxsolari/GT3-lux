@@ -1,5 +1,14 @@
 # Journal
 
+## 2026-12-31 — Rear lamps, stickers, rims and clear coat at night; surface maps without ray tracing
+
+- `lamp_glows`: rear lamps of a running car keep a least size on screen (4.5 % of the picture's height, less from 60 to 300 m).
+- `cinema_pass.cpp`, `cinema_aux.frag`: a car's blended layer without depth writes is a sticker, not glass; a wheel's blended picture that writes depth is a cut-out rim, not glass. Both were black at night.
+- `cinema_lighting.frag`: the clear coat's reflection is no longer dimmed with the night; headlamps' light on a car follows the diffuse rolloff (it went negative on stickers). `cinema_rt_reflect.comp`: only the unlit part of what is reflected is dimmed; the 16 lights are those nearest the camera's focus, not the list's first.
+- `GpuContext::set_surface_maps`: its own switch, apart from ray tracing.
+- The five headers were made without `spirv-opt`, as before.
+- Verified: stills through GT4 Apex-Spec on Windows (Vulkan), ray tracing on and off. This engine's tests, none failed (394 skipped, no disc). Metal and this engine's own game not looked at.
+
 ## 2026-12-31 — Relief, gloss and glow maps made from the textures
 
 - `scene/surface_maps.{h,cpp}`: a relief and gloss map from a texture's own picture, and a glow map by a rule of the game's. `GpuModel` uploads them, full lighting reads them; a model without them looks as before. Nothing in this engine's own game asks for them yet.

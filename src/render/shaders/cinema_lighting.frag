@@ -425,6 +425,7 @@ void main() {
     //    game's own reflections, so this adds only a bounded highlight (a sun disc of finite size, a roughness
     //    floor, a colorless clearcoat): bright liveries get a crisp glint, not a glow.
     bool do_rt_refl = (RT_MODE >= 1.5);
+    vec3 coat_refl = vec3(0.0); // what the clear coat mirrors: already as dark as the hour, so night_dim passes it by
     if (u.flags.x > 0.5) {
         float ndv = clamp(dot(N_world, V_world), 0.0, 1.0);
         if (is_car_paint) {
@@ -471,7 +472,7 @@ void main() {
                 // glancing angle, by day as by night, and what it reflects does not reach the paint beneath.
                 float fres = (0.04 + 0.96 * pow(1.0 - ndv, 5.0)) * coat_w * refl_w;
                 hdr *= 1.0 - fres;
-                hdr += env_col * fres * mix(0.65, 1.0, sun_vis);
+                coat_refl = env_col * fres * mix(0.65, 1.0, sun_vis);
             }
         } else if (is_car_glass) {
             vec3 spec_glass = cook_torrance_spec(N_world, V_world, sun_w, rt_on ? 0.08 : 0.09, vec3(rt_on ? 0.04 : 0.055));
@@ -504,6 +505,7 @@ void main() {
     // The unlit picture taken down before the lamps add their light, so a day course darkened to night is dark where
     // no lamp reaches and the lamps keep their strength. Sky pixels have returned above.
     hdr *= 1.0 - clamp(u.sh_info.w, 0.0, 1.0);
+    hdr += coat_refl;
 
     // 4. Up to 64 point and spot lights (those in this pixel's tile):
     //    - car paint: clearcoat over a colored metallic base
@@ -696,7 +698,7 @@ void main() {
                 vec3 unused_F;
                 vec3 s_base = cook_torrance_spec_area(N_world, V_world, L, max(rough, do_rt_light_sh ? 0.30 : 0.28), f0_car_base, light_r, d, unused_F);
                 dyn_diff += under * diff * rad_diff;
-                dyn_spec += do_rt_light_sh ? (under * s_base * 0.32 + s_coat * 0.45) * rad_spec
+                dyn_spec += do_rt_light_sh ? (under * s_base * 0.18 + s_coat * 0.80) * rad_spec
                                            : (under * s_base * 0.85 + s_coat * 1.15) * rad_spec;
             } else if (is_car_glass) {
                 // Tinted glass: a pure specular reflector. (A little diffuse scatter turned windows solid grey under trackside lamps.)
@@ -750,7 +752,9 @@ void main() {
                 float room = max(knee - base_l, 0.06);
                 // Smooth asymptotic rolloff, one scale for all three channels (hue-preserving).
                 float mapped_add = room * (add_l / (add_l + room * 0.85)) + 0.14 * (1.0 - exp(-add_l / max(room, 0.15)));
-                dyn_diff *= min(mapped_add / add_l, 1.0);
+                float held = min(mapped_add / add_l, 1.0);
+                dyn_diff *= held;
+                car_head *= held; // (its share, taken back below: at full strength it took more than there was, a negative)
             }
             float sp_l = dot(dyn_spec, vec3(0.2126, 0.7152, 0.0722));
             float sp_knee = is_car ? 0.90 : 0.65;

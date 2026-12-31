@@ -24,7 +24,8 @@ layout(set = 3, binding = 0) uniform AuxFragUniforms {
     vec4 params;   // x: alpha reference (<= 0: off), y: roughness, z: material class (as o_vm.w), w: 1 = has prev_mvp
     vec4 view_up;  // xyz: world +Y in view space; w: on cars the clearcoat/metal mask, on scenery 1 = wet road
     vec4 inv_res;  // xy: 1/w, 1/h; z: the vertex colour's factor on the albedo (0: not used); w: 1 = u_relief is there
-    vec4 mat_diff; // rgb: diffuse tint (the car's paint); w: 1 = clearcoat mask from tex.a * v_color_a
+    vec4 mat_diff; // rgb: diffuse tint (the car's paint); w: 1 = clearcoat mask from tex.a * v_color_a,
+                   // 2 = a car's sticker, or a window drawn as one
 } u;
 
 layout(location = 0) out vec4 o_dn;
@@ -48,6 +49,8 @@ void main() {
 #ifndef AUX_OPAQUE
     if (u.params.x > 0.0) {
         if (tex.a * v_color_a <= u.params.x) discard;
+        // A sticker's clear parts leave the paint under them.
+        if (u.mat_diff.w > 1.5 && tex.a * v_color_a < 0.5) discard;
     }
 #endif
 
@@ -81,7 +84,15 @@ void main() {
     // Car bodies with kFrameAlpha keep their reflectivity per pixel in tex.a * v_color_a. The GS's TEST.DATE
     // (DATM 0) skips the reflection where the frame alpha is exactly 0x80 (255 here), and alpha 0 reflects
     // nothing: both are matte (plastic, diffusers, vents, plates). 0x7F (253) is the glossiest paint.
-    if (mat_class > 0.75 && mat_class < 1.5 && u.mat_diff.w > 0.5) {
+    if (u.mat_diff.w > 1.5) {
+        // Taken for glass, which returns next to nothing of the lamps' light, liveries' stickers were black at night. The
+        // dark ones stay so: tinted windows are drawn this way too.
+        if (max(max(tex.r, tex.g), tex.b) > 0.16) {
+            mat_class = 1.0;
+            roughness = 0.30;
+            metal_mask = 0.55;
+        }
+    } else if (mat_class > 0.75 && mat_class < 1.5 && u.mat_diff.w > 0.5) {
         float gloss = clamp(tex.a * v_color_a, 0.0, 1.0);
         if (gloss < 0.10 || gloss > 0.996) {
             mat_class = 0.85; // a car's matte part

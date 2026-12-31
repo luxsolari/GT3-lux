@@ -52,6 +52,7 @@
 #include "render/shaders/generated/cinema_veil_frag.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
@@ -173,7 +174,7 @@ struct RtReflectUBO {
     float light_pos[kMaxRtLights][4];
     float light_dir[kMaxRtLights][4];
     float light_col[kMaxRtLights][4];
-    uint32_t rt_extra[4]; // x: car_tlas_root, y: frame_idx, z: do_sun_shadows, w: reserved
+    uint32_t rt_extra[4]; // x: car_tlas_root, y: frame_idx, z: do_sun_shadows, w: night_dim (float bits)
 };
 
 struct RtTemporalUBO {
@@ -1252,7 +1253,11 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
             const bool is_emissive_lamp = prim.material.valid && !(prim.flags & scene::kUnlit) &&
                                           (std::max({prim.material.emission[0], prim.material.emission[1], prim.material.emission[2],
                                                      prim.material.lamp_emission[0], prim.material.lamp_emission[1], prim.material.lamp_emission[2]}) > 0.45f);
-            const bool is_car_glass = allow_car_glass &&
+            // A rim whose spokes are cut out by a blended picture that writes depth: solid metal, not a window (as one it was
+            // black under the lamps). Windows are the body's alone.
+            const bool is_cut_rim = ic.is_car_vis && item.cinema_class == 3 && (prim.flags & scene::kAlphaBlend) &&
+                                    !(prim.flags & (scene::kGlass | scene::kNoDepthWrite | scene::kAdditive | scene::kAlphaOnly | scene::kMultiplyDest | scene::kDepthOnly));
+            const bool is_car_glass = allow_car_glass && !is_cut_rim &&
                                       ((prim.flags & scene::kGlass) || ((prim.flags & scene::kAlphaBlend) && !(rt_on && is_emissive_lamp))) &&
                                       !(prim.flags & (scene::kAdditive | scene::kAlphaOnly | scene::kMultiplyDest | scene::kDepthOnly));
             if (decals) {
@@ -1264,7 +1269,7 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
                 // Alpha-tested cutouts (foliage) are drawn for track scenery (cinema_class 0) only, not cars.
                 const bool is_foliage = (item.cinema_class == 0) && (prim.flags & scene::kAlphaTest) &&
                                         !(prim.flags & scene::kNoDepthWrite);
-                if (!is_car_glass && !is_foliage) continue;
+                if (!is_car_glass && !is_foliage && !is_cut_rim) continue;
             }
             if (item.hide_glass && (prim.flags & scene::kGlass)) continue;
 
@@ -1277,7 +1282,7 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
                 bound_model = item.model;
             }
             const float aref = (prim.flags & scene::kAlphaTest) ? (prim.alpha_ref >= 0.0f ? prim.alpha_ref : opt.alpha_ref)
-                                                                : (is_car_glass ? 0.14f : 0.0f);
+                                                                : (is_car_glass ? 0.14f : is_cut_rim ? 0.5f : 0.0f);
             const bool use_early_z = (aref <= 0.0f) && !mesh_near_far_clip;
             SDL_GPUGraphicsPipeline* want_pipe = decals ? pipe_aux_decal_ : use_early_z
                 ? ((prim.flags & scene::kDoubleSided) ? pipe_aux_opaque_none_ : (opt.mirrored ? pipe_aux_opaque_front_ : pipe_aux_opaque_back_))
@@ -1402,7 +1407,8 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
             } else {
                 fu.mat_diff[0] = fu.mat_diff[1] = fu.mat_diff[2] = 1.0f;
             }
-            fu.mat_diff[3] = use_frame_alpha_gloss;
+            // A car's blended layers without depth writes are its stickers (its windows write theirs, or are dark): 2.
+            fu.mat_diff[3] = is_car_glass && (prim.flags & scene::kNoDepthWrite) && !(prim.flags & scene::kGlass) ? 2.0f : use_frame_alpha_gloss;
             if (!has_pushed_fu || std::memcmp(&fu, &pushed_fu, sizeof(fu)) != 0) {
                 flush();
                 SDL_PushGPUFragmentUniformData(cmd, 0, &fu, sizeof(fu));
@@ -2080,12 +2086,31 @@ SDL_GPUTexture* CinemaPass::encode(SDL_GPUCommandBuffer*& cmd, SDL_GPUTexture* s
         ru.horizon_color[3] = half_input ? 1.0f : 0.0f;
         ru.extra[0] = float(pw);
         ru.extra[1] = float(ph);
-        const int nl_rt = do_dyn_lights ? pack_lights(ru) : 0;
+        // What the paint mirrors is lit by the lamps nearest the car looked at: the list has every car's first, and with
+        // twenty of them no lamp of the course's came into the block's sixteen.
+        int nl_rt = 0;
+        if (do_dyn_lights) {
+            std::vector<std::pair<float, size_t>> near;
+            for (size_t i = 0; i < ci.lights->size(); ++i) {
+                const Vec3 d = (*ci.lights)[i].pos - ci.focus_pos;
+                near.emplace_back(dot(d, d), i);
+            }
+            const size_t most = std::min(near.size(), std::size(ru.light_pos));
+            std::partial_sort(near.begin(), near.begin() + std::ptrdiff_t(most), near.end());
+            for (size_t k = 0; k < most; ++k) {
+                const CinemaLight& L = (*ci.lights)[near[k].second];
+                ru.light_pos[k][0] = L.pos.x, ru.light_pos[k][1] = L.pos.y, ru.light_pos[k][2] = L.pos.z, ru.light_pos[k][3] = L.range;
+                ru.light_dir[k][0] = L.dir.x, ru.light_dir[k][1] = L.dir.y, ru.light_dir[k][2] = L.dir.z, ru.light_dir[k][3] = L.cos_outer;
+                ru.light_col[k][0] = L.rgb[0], ru.light_col[k][1] = L.rgb[1], ru.light_col[k][2] = L.rgb[2], ru.light_col[k][3] = L.cos_inner;
+            }
+            nl_rt = int(most);
+        }
         ru.extra[2] = float(nl_rt);
         ru.extra[3] = rt_full_res ? 1.0f : 0.0f;
         ru.rt_extra[0] = rt_scene_ ? rt_scene_->car_tlas_root() : ~0u;
         ru.rt_extra[1] = rt_frame_;
         ru.rt_extra[2] = do_shadows ? 1u : 0u;
+        ru.rt_extra[3] = std::bit_cast<uint32_t>(std::clamp(ci.night_dim, 0.0f, 1.0f));
     };
 
     const int rt_read_idx = rt_hist_idx_ ^ 1;
