@@ -85,6 +85,9 @@ enum PrimitiveFlags : u32 {
     kFullAlphaAll = 1u << 22,
     // Colour x what is there, added to it (alpha unused): a light on the surface, keeping its texture.
     kIlluminate = 1u << 23,
+    // A car's clear cover over a lit lamp lens (the game marks it): drawn as any blended pass, but left out of the optional
+    // lighting's depth, where it would hide the lens's light behind it.
+    kLampCover = 1u << 24,
 };
 
 // Fixed-function lighting material of a lit primitive (GT3 cars: GTM1 material

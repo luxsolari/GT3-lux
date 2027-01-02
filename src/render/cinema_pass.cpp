@@ -1272,6 +1272,7 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
                 if (!is_car_glass && !is_foliage && !is_cut_rim) continue;
             }
             if (item.hide_glass && (prim.flags & scene::kGlass)) continue;
+            if (prim.flags & scene::kLampCover) continue;
 
             if (item.model != bound_model) {
                 flush();

@@ -639,6 +639,9 @@ Nothing in them is traced: `GpuContext::set_surface_maps` is a switch of its own
   the lit surfaces in the emissive pass at `CinemaOptions::scenery_glow`; it lights nothing around it.
 - A blended texture whose palette is animated (a start signal's lamps) glows in its live colors, with no map.
 
+A car's lamps glow from their lenses in the same pass, tested against the surface record's depth. A clear cover over a lens would hide it
+there: a game marks it `scene::kLampCover`, and the record leaves it out.
+
 ## Large scenes
 
 `DrawOptions` options used by the race scene (all off by default):

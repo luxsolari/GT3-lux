@@ -185,7 +185,7 @@ public:
         render::Mat4 model; // car (model) frame -> world
         float k = 0;        // lamp factor k/4
         bool brake_now = false;
-        float running = 0;  // 0..1, after dark: the tail lamps glow without braking
+        float running = 0;  // after dark: the tail lamps glow without braking, this times as strong (1; more where no lit lens lies under them)
         int slot = 0;       // which car it is (OcclusionHistory::add's `car`)
     };
     using Blocked = LampGlows::Blocked;
