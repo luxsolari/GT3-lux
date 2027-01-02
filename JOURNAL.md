@@ -1,5 +1,12 @@
 # Journal
 
+## 2027-01-02 — Only paint on the ground changes the surface record's color
+
+- With lamps lit, all under a see-through roof turned white when seen from above: the pass for road paint mixed any level see-through layer into the color of whatever lay below it.
+- The paint now has a pass of its own, after the surfaces, that reads their depth and leaves out a layer more than 12 cm above what is under it.
+- Verified through GT4 Apex-Spec on Windows (Vulkan): the pit's view from above at night, and the lines of two circuits still there. Engine tests: 0 failed, 408 skipped. Metal not looked at. The header was made without `spirv-opt`, as before.
+- Files: `src/render/cinema_pass.cpp`, `src/render/shaders/cinema_aux_decal.frag`.
+
 ## 2027-01-02 — Upstream merged (88 commits)
 
 - `cinema_lighting.frag`: both sides had taken texture slot 10. The relief map (`u_sf`) keeps it, upstream's `u_road_sun` is 11; the pass binds 12. 64 lights kept. Both headers regenerated without `spirv-opt`.

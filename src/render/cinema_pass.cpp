@@ -575,7 +575,7 @@ bool CinemaPipelines::build(GpuContext& ctx, const std::atomic<bool>& stop) {
     vs_aux_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_aux_vert), true, 0, 1);
     fs_aux_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_aux_frag), false, 2, 1);
     fs_aux_opaque_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_aux_opaque_frag), false, 2, 1);
-    fs_aux_decal_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_aux_decal_frag), false, 1, 1);
+    fs_aux_decal_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_aux_decal_frag), false, 2, 1);
     vs_emissive_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_emissive_vert), true, 0, 1);
     fs_emissive_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_emissive_frag), false, 1, 1);
     vs_shadow_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_shadow_vert), true, 0, 1);
@@ -656,8 +656,13 @@ bool CinemaPipelines::build(GpuContext& ctx, const std::atomic<bool>& stop) {
         pi.target_info.has_depth_stencil_target = true;
         pi.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
         if (decal) {
-            cts[0].blend_state.enable_color_write_mask = cts[1].blend_state.enable_color_write_mask = cts[3].blend_state.enable_color_write_mask = true; // (none written)
-            SDL_GPUColorTargetBlendState& b = cts[2].blend_state;
+            // A pass of its own over the albedo alone: the shader reads the depth, to keep to what lies on a surface.
+            cts[0] = cts[2];
+            pi.target_info.num_color_targets = 1;
+            pi.target_info.has_depth_stencil_target = false;
+            pi.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_INVALID;
+            pi.depth_stencil_state.enable_depth_test = false;
+            SDL_GPUColorTargetBlendState& b = cts[0].blend_state;
             b.enable_color_write_mask = true; // (the alpha, the metal and road mask, stays the road's)
             b.color_write_mask = SDL_GPU_COLORCOMPONENT_R | SDL_GPU_COLORCOMPONENT_G | SDL_GPU_COLORCOMPONENT_B;
             b.enable_blend = true;
@@ -668,10 +673,6 @@ bool CinemaPipelines::build(GpuContext& ctx, const std::atomic<bool>& stop) {
             b.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
             b.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
             pi.depth_stencil_state.enable_depth_write = false;
-            // Towards the eye, as the picture's own overlays (GpuContext's depth_bias on a float buffer).
-            pi.rasterizer_state.enable_depth_bias = true;
-            pi.rasterizer_state.depth_bias_constant_factor = 64.0f;
-            pi.rasterizer_state.depth_bias_slope_factor = 1.0f / 16.0f;
         }
         return SDL_CreateGPUGraphicsPipeline(dev, &pi);
     };
@@ -1364,7 +1365,8 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
             }
             if (tex != bound_tex || samp != bound_samp || relief != bound_relief) {
                 flush();
-                const SDL_GPUTextureSamplerBinding tbs[2]{{tex, samp}, {relief ? relief : white, samp}};
+                const SDL_GPUTextureSamplerBinding tbs[2]{{tex, samp}, decals ? SDL_GPUTextureSamplerBinding{aux_depth_, nearest_clamp_}
+                                                                               : SDL_GPUTextureSamplerBinding{relief ? relief : white, samp}};
                 SDL_BindGPUFragmentSamplers(pass, 0, tbs, 2);
                 bound_tex = tex;
                 bound_samp = samp;
@@ -1413,6 +1415,7 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
             } else {
                 fu.mat_diff[0] = fu.mat_diff[1] = fu.mat_diff[2] = 1.0f;
             }
+            if (decals) fu.mat_diff[0] = proj.m[14], fu.mat_diff[1] = proj.m[10]; // (the depth's way back to metres)
             // A car's blended layers without depth writes are its stickers (its windows write theirs, or are dark): 2.
             fu.mat_diff[3] = is_car_glass && (prim.flags & scene::kNoDepthWrite) && !(prim.flags & scene::kGlass) ? 2.0f : use_frame_alpha_gloss;
             if (!has_pushed_fu || std::memcmp(&fu, &pushed_fu, sizeof(fu)) != 0) {
@@ -1437,6 +1440,14 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
     // behind them. Then the paint on the ground, over what it lies on.
     for (int phase = 0; phase < 3; ++phase) {
         decals = phase == 2;
+        if (decals) {
+            flush();
+            SDL_EndGPURenderPass(pass);
+            const SDL_GPUColorTargetInfo albedo = targets.color(aux_alb_, SDL_GPU_LOADOP_LOAD);
+            pass = SDL_BeginGPURenderPass(cmd, &albedo, 1, nullptr);
+            set_vp(pass, w_, h_);
+            bound_pipe = nullptr, bound_model = nullptr, bound_tex = nullptr, bound_samp = nullptr, bound_relief = nullptr;
+        }
         for (const DrawItem& item : items) {
             if (!item.model || !item.model->valid() || item.background || item.helper || item.late ||
                 item.depth_reset || item.spin_mask_shape || item.alpha < 0.99f || item.cinema_class == 2 ||
