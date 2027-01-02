@@ -7,13 +7,24 @@ An open-source reimplementation of the *Gran Turismo 3 A-Spec* engine for
 modern platforms: **Windows, macOS, Linux, Android, iOS, Meta Quest and PC VR**.
 
 [Download the latest release](../../releases/latest) ·
-[Installing](#installing) · [FAQ](#faq) · [Modding](docs/MODDING.md) ·
-[Controllers](docs/INPUT.md) · [Discussions](../../discussions)
+[Installing](#installing) · [FAQ](#faq) · [Modding](docs/MODDING.md) · [Publish your mod](docs/MODDING.md#publish-your-mod) ·
+[Controllers](docs/INPUT.md)
 
-[Join the official GT Revisited Discord](https://discord.gg/BaxPA5DRA7)
+[Discord announcements](https://discord.gg/BaxPA5DRA7)
+
+**Project and support** · This is the official GT3 Revisited repository, maintained by
+[Matthew Pulsipher](https://github.com/matt-pulsipher) with help from contributors.
+Revisited is free. I don’t accept donations. Fundraisers for third-party builds are independent of Revisited.
+
+I’m pausing public bug reports and feature requests to spend more of my spare time on the engine.
+[Pull requests](https://github.com/matt-pulsipher/GT3-revisited/pulls) are welcome. Thanks to everyone who has tested the game,
+reported bugs or contributed fixes. You can follow [releases](https://github.com/matt-pulsipher/GT3-revisited/releases) for updates.
 
 **Mods on GameBanana** · [GT3 Revisited](https://gamebanana.com/games/26834) ·
 [GT4 Revisited](https://gamebanana.com/games/26837) · [TT Revisited](https://gamebanana.com/games/26838)
+
+**Made a mod?** [Package it for GT3 Revisited](docs/MODDING.md#publish-your-mod) and
+[upload it to GameBanana](https://gamebanana.com/mods/add?gameid=26834) so players can find it in **Browse Mods**.
 
 You need a disc image (`.iso` or `.chd`) of your own copy of the game. Nothing
 from the game is included here. Cars, courses, menus, movies and music are
@@ -60,7 +71,9 @@ PS2.
   or a controller
 - Wheels with force feedback, DualSense adaptive triggers, Xbox impulse
   triggers, and every control remappable
-- Quick race: any event with any car, nothing to unlock. In a custom race you
+- Quick race: any event with any car, nothing to unlock. For races, choose
+  **Standing** from the grid, **Rolling** with a five-second run-up, or
+  **Default** for the event's original start. In a custom race you
   pick the track, the laps, up to 31 opponents with their cars, colors and
   skill, and your grid slot. Any car can race on any tires it has: stock,
   sports, a racing compound, simulation or the arcade's racing and drift sets.
@@ -124,8 +137,9 @@ Mods screen, and import saves or PCSX2 memory cards from the Load game page
 **Is it finished?** The whole game is playable. The few differences from the
 original are [listed below](#differences-from-the-original).
 
-**Found a bug?** Open an [issue](../../issues) and attach the log (Settings →
-Disc & saves → Open log folder).
+**Where can I find the log?** Go to Settings → Disc & saves → Open log folder.
+For a fix, include the steps to reproduce the problem and how you tested the change
+in your [pull request](CONTRIBUTING.md).
 
 **Is it free?** Yes. It's open source, with no account and nothing to buy.
 
@@ -291,7 +305,7 @@ play needs a newer version ([Updates](#online)). A release package says how to s
 | `music_playlist.txt` | your songs' playlist (their order and check marks) |
 | `music_songs.txt` | your songs as the last scan found them, and how loud each is (so the next start has them at once and opens only new and changed files) |
 | `screenshots/` | F12 screenshots |
-| `gt3r.log` | this session's log, for bug reports (Settings → Disc & saves → **Open log folder**); it starts with the version and what it was built from; after a crash it ends with why the game closed. Your home folder shows as `~` and your user name as `<user>`; it stops at a few MB |
+| `gt3r.log` | this session's log, for troubleshooting (Settings → Disc & saves → **Open log folder**); it starts with the version and what it was built from; after a crash it ends with why the game closed. Your home folder shows as `~` and your user name as `<user>`; it stops at a few MB |
 | `gt3r.prev.log` | the session before this one's log (the one that crashed, once you start the game again) |
 | `vulkan_pipelines.cache` | the graphics driver's compiled shaders, so races start sooner (safe to delete; `cache/` under a launcher) |
 
@@ -519,11 +533,16 @@ the main menu. The disc's Arcade shortcut opens the same lobby.
   the same course before the race can start. The game keeps the download
   for next time. A different course with the same label stays untouched.
 - Mod car downloads are optional. If you skip one, a stock car stands in.
-- Courses, cars, wheels and liveries can each be **128 MiB on a direct
-  connection** or **32 MiB through the relay**. Joining by code can still
-  give you a direct connection. If a required course is too large for the
-  relay, install the matching mod before joining or connect directly.
-  Optional downloads over the limit are skipped.
+- If a mod came from the in-game GameBanana browser, you can choose
+  **GameBanana (full ZIP)** or download from the host or player. A ZIP
+  can include several mods. The game installs only the requested items
+  after verifying that they match the lobby's version. If the file changed
+  or disappeared, you can still use the player transfer when available.
+  Both routes keep the original file ID for the next time you share it.
+- Courses, cars, wheels and liveries each have a **128 MiB** package limit.
+  Player transfers through the relay are limited to **32 MiB**. Joining
+  by code can still give you a direct connection. For larger courses, use
+  GameBanana when offered, install the matching mod first or connect directly.
 - Players on any Gran Turismo 3 release (NTSC-U, PAL or NTSC-J) race together.
   Any other disc, such as a Gran Turismo Concept release or a modified copy,
   races only against the same disc: the host turns other players away and
@@ -578,9 +597,7 @@ open until pending unlocks sync. RetroAchievements may show an
 [Unknown Emulator warning](https://docs.retroachievements.org/general/recomps-and-decomps#registering-your-user-agent)
 until it recognizes this app's name.
 
-Report problems specific to GT3 Revisited on the
-[project issue tracker](https://github.com/matt-pulsipher/GT3-revisited/issues).
-Include your disc region, game version and the name of the achievement.
+When testing a fix, note the disc region, game version and achievement name in your pull request.
 Keep login files and account details private.
 
 ### Discord

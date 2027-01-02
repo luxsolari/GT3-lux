@@ -139,6 +139,15 @@ bool read_mod_shaders(const IniDocument& ini, const std::string& root, ModInfo& 
             mod.shader_params.emplace_back(name, v);
         }
     }
+    if (const auto* scales = ini.find("shader.scale")) {
+        for (const auto& [key, value] : scales->entries) {
+            const auto scale = trim(value);
+            const int divisor = scale == "0.5" ? 2 : scale == "0.25" ? 4 : scale == "0.125" ? 8 : 1;
+            if (divisor == 1 && scale != "1")
+                LOG_WARN("Mod %s: unknown scale for %s, using full resolution", mod.id.c_str(), key.c_str());
+            mod.shader_divisors[root + "/shaders/" + std::string(trim(key))] = divisor;
+        }
+    }
     std::optional<std::string> list = ini.get("shader", "passes");
     if (!list) return false;
     for (const char* comment : {" ;", "\t;", " #", "\t#"}) // (a comment after the list)
@@ -167,7 +176,20 @@ void read_options(const IniDocument& ini, ModInfo& mod) {
     const bool shared = mod.overlay && mod.overlay->error.empty();
     if (!shared) local = mod_options(ini);
     const auto& fields = shared ? mod.overlay->settings : local;
+    if (const auto* sounds = ini.find("sound_effects")) {
+        for (const auto& [name, raw] : sounds->entries) {
+            const std::string text(trim(std::string_view(raw).substr(0, raw.find_first_of(";#"))));
+            char* end = nullptr;
+            const float gain = std::strtof(text.c_str(), &end);
+            if (name.empty() || text.empty() || end != text.data() + text.size() || !std::isfinite(gain) || gain < 0 || gain > 1) {
+                LOG_WARN("Mod %s: invalid gain for %s (expected 0 to 1)", mod.id.c_str(), name.c_str());
+                continue;
+            }
+            mod.sound_gains[name] = gain;
+        }
+    }
     for (const auto& f : fields) {
+        if (!f.sound.empty()) mod.sound_gains[f.sound] = f.uniform() / 100.0f;
         mod.settings.emplace(f.name, f.value);
         if (!f.shader.empty()) mod.shader_params.emplace_back(f.shader, f.uniform());
     }
@@ -321,7 +343,10 @@ std::vector<render::ModShaderPass> Vfs::shader_passes() const {
     std::vector<render::ModShaderPass> out;
     for (const ModInfo& m : mods_) // (sorted by priority, then id)
         if (m.active())
-            for (const std::string& path : m.shaders) out.push_back({m.name, path, m.shader_params});
+            for (const std::string& path : m.shaders) {
+                const auto scale = m.shader_divisors.find(path);
+                out.push_back({m.name, path, m.shader_params, scale == m.shader_divisors.end() ? 1 : scale->second, m.id});
+            }
     return out;
 }
 
@@ -350,12 +375,19 @@ void Vfs::list_textures() {
     for (ModInfo& m : mods_) list_mod_textures(m);
 }
 
+float Vfs::sound_gain(const std::string& name) const {
+    const auto it = sound_gains_.find(name);
+    return it == sound_gains_.end() ? 1.0f : it->second;
+}
+
 void Vfs::rebuild_index() {
+    sound_gains_.clear();
     overrides_.clear();
     override_source_.clear();
     recipes_.clear();
     for (const ModInfo& m : mods_) { // ascending priority: later wins
         if (!m.active()) continue;
+        for (const auto& [name, gain] : m.sound_gains) sound_gains_[name] = gain;
         for (const std::string& f : m.files) {
             overrides_[f] = m.root + "/files/" + f;
             override_source_[f] = m.id;

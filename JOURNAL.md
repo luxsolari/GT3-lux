@@ -1,5 +1,10 @@
 # Journal
 
+## 2027-01-02 — Upstream merged (88 commits)
+
+- `cinema_lighting.frag`: both sides had taken texture slot 10. The relief map (`u_sf`) keeps it, upstream's `u_road_sun` is 11; the pass binds 12. 64 lights kept. Both headers regenerated without `spirv-opt`.
+- Verified: this engine's tests, none failed (408 skipped, no disc); stills through GT4 Apex-Spec on Windows (Vulkan). Metal and this engine's own game not looked at.
+
 ## 2027-01-01 — Painted lights and bare lamp lenses in the emissive pass
 
 - `mark_baked_lights` (`scene/surface_maps.h`) marks unlit surfaces as bright as a light with their vertex colors (`scene::kBakedLight`); `CinemaOptions::baked_glow` draws them, each texel by how bright it is. Off by default.

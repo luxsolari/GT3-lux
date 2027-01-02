@@ -596,10 +596,12 @@ void App::set_language(const std::string& code) {
     save_config();
     if (vfs_->language() == *l) return;
     vfs_->set_language(*l);
+    overlays.set_language(code);
     game::close_gt_mode(); // its data follows the language (units, money, names)
 }
 
 void App::apply_mod_effects() {
+    overlays.set_language(language());
     overlays.reload(vfs_.get(), config_);
     if (gpu_) gpu_->set_mod_shaders(vfs_ ? vfs_->shader_passes() : std::vector<render::ModShaderPass>{});
 }
@@ -1253,6 +1255,7 @@ SDL_AppResult App::iterate() {
     touch_.controls().set_menu_top_row(!top || top->touch_top_row());
     touch_.controls().set_switches(top ? top->touch_switches() : TouchSwitches{});
     touch_.update(dt, touch_layout, !modal && top && top->touch_fades(), *input_);
+    input_->set_photo_mode(!modal && !was_waiting && top && top->uses_photo_keys());
     input_->update(dt);
 #if GT3R_XR
     if (xr_)
