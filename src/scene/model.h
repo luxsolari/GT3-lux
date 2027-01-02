@@ -88,6 +88,12 @@ enum PrimitiveFlags : u32 {
     // A car's clear cover over a lit lamp lens (the game marks it): drawn as any blended pass, but left out of the optional
     // lighting's depth, where it would hide the lens's light behind it.
     kLampCover = 1u << 24,
+    // Scenery whose picture times its baked light is as bright as a light (surface_maps.h mark_baked_lights): lit signs,
+    // windows and tubes of a course drawn at night. Full lighting adds light where it is (CinemaOptions::baked_glow).
+    kBakedLight = 1u << 25,
+    // A car's shape beside one of its tail or brake lamps that is no lit lens itself: where DrawItem::bare_lamps has the lamp,
+    // full lighting lights its red picture around it.
+    kBareLens = 1u << 26,
 };
 
 // Fixed-function lighting material of a lit primitive (GT3 cars: GTM1 material

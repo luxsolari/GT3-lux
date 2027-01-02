@@ -401,6 +401,8 @@ void GpuModel::upload(const std::vector<scene::Vertex>& vertices, const std::vec
         textures_[k].relief = map(t.relief), textures_[k].glow = map(t.glow);
         glows_ |= textures_[k].glow != nullptr;
     }
+    for (const MeshInfo& mesh : meshes_)
+        for (const scene::Primitive& p : mesh.primitives) baked_lights_ |= (p.flags & scene::kBakedLight) != 0;
     if (!up.submit()) LOG_WARN("Model upload failed: %s", SDL_GetError());
 }
 
@@ -639,7 +641,7 @@ bool GpuModel::rt_blas_pending() const {
 
 GpuModel::GpuModel(GpuContext& ctx, const GpuModel& shape, const std::vector<Picture>& pictures)
     : ctx_(&ctx), device_(shape.device_), vertices_(shape.vertices_), indices_(shape.indices_), meshes_(shape.meshes_),
-      node_start_(shape.node_start_), node_meshes_(shape.node_meshes_), textures_(shape.textures()), glows_(shape.glows_),
+      node_start_(shape.node_start_), node_meshes_(shape.node_meshes_), textures_(shape.textures()), glows_(shape.glows_), baked_lights_(shape.baked_lights_),
       vertex_count_(shape.vertex_count_), index16_(shape.index16_), index_baked_(shape.index_baked_), rt_build_(shape.rt_build_) {
     borrows_ = true;
     Uploader up(device_, ctx_->compressed_format());

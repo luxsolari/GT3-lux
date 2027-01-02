@@ -90,6 +90,7 @@ struct EmissiveFragUBO {
     float emission[4];
     float params[4];
     float cull_info[4]; // x: cull (0=none, +1=back, -1=front), y: textured (0/1), z: alpha_blend (0/1), w: ray tracing on (its calibration)
+    float lamps[8][4]; // mode 5: the lamps (world place, strength), params[3] of them
 };
 
 struct ShadowVertUBO {
@@ -1531,7 +1532,8 @@ void CinemaPass::encode_emissive(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* hdr_
     };
 
     for (const DrawItem& item : items) {
-        const bool scenery = item.model && item.cinema_class == 0 && opt.cinema.scenery_glow > 0.0f && item.model->has_glow() &&
+        const bool scenery = item.model && item.cinema_class == 0 &&
+                             ((opt.cinema.scenery_glow > 0.0f && item.model->has_glow()) || (opt.cinema.baked_glow > 0.0f && item.model->has_baked_light())) &&
                              !item.background && !item.helper && !item.spin_mask_shape;
         if (!item.model || !item.model->valid() || (item.cinema_class != 1 && item.cinema_class != 3 && !scenery) ||
             item.alpha < 0.01f || item.half_samples) // (the ghost car's far lamps would shine through it: it hides them in every other column alone)
@@ -1554,14 +1556,24 @@ void CinemaPass::encode_emissive(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* hdr_
             for (const scene::Primitive& prim : mesh.primitives) {
                 if (prim.index_count == 0) continue;
                 SDL_GPUTexture* glow = nullptr; // the scenery's own lights (scene/surface_maps.h)
-                if (scenery) {
+                const bool baked = scenery && (prim.flags & scene::kBakedLight) && opt.cinema.baked_glow > 0.0f;
+                if (baked) {
+                    if (prim.texture < 0 || size_t(prim.texture) >= textures.size()) continue;
+                } else if (scenery) {
+                    if (opt.cinema.scenery_glow <= 0.0f) continue;
                     if (prim.texture < 0 || size_t(prim.texture) >= textures.size() || (prim.flags & scene::kAdditive)) continue;
                     glow = item.model->glow_map(size_t(prim.texture));
                     // (a lamp the game recolors is laid over its unlit picture: as lit as it is now)
                     if (!glow && !((prim.flags & scene::kAlphaBlend) && item.model->recolored(size_t(prim.texture)))) continue;
                 }
-                const CarEmission emission = scenery ? CarEmission{} : car_emission(item, prim, rt_on);
-                if (!scenery && emission.mode == CarEmission::None) continue;
+                CarEmission emission = scenery ? CarEmission{} : car_emission(item, prim, rt_on);
+                const bool bare = !scenery && emission.mode == CarEmission::None && (prim.flags & scene::kBareLens) && item.bare_lamps && !item.bare_lamps->empty();
+                if (!scenery && !bare && emission.mode == CarEmission::None) continue;
+                if (bare) { // (the shape's own tint, its largest channel full)
+                    const float* d = prim.material.diffuse;
+                    const float most = std::max({d[0], d[1], d[2], 1e-3f});
+                    emission.rgb = prim.flags & scene::kUnlit ? Vec3{1, 1, 1} : Vec3{d[0] / most, d[1] / most, d[2] / most};
+                }
                 const bool is_add = scenery || emission.mode == CarEmission::Glow;
 
                 begin_if_needed();
@@ -1609,15 +1621,22 @@ void CinemaPass::encode_emissive(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* hdr_
                 fu.cam_pos[0] = eye.x;
                 fu.cam_pos[1] = eye.y;
                 fu.cam_pos[2] = eye.z;
-                fu.cam_pos[3] = scenery ? (glow ? 2.0f : 3.0f) : is_add ? 1.0f : 0.0f;
+                fu.cam_pos[3] = bare ? 5.0f : baked ? 4.0f : scenery ? (glow ? 2.0f : 3.0f) : is_add ? 1.0f : 0.0f;
                 fu.emission[0] = emission.rgb.x;
                 fu.emission[1] = emission.rgb.y;
                 fu.emission[2] = emission.rgb.z;
                 fu.emission[3] = (prim.flags & scene::kAlphaTest) ? (prim.alpha_ref >= 0.0f ? prim.alpha_ref : opt.alpha_ref) : -1.0f;
-                fu.params[0] = scenery ? opt.cinema.scenery_glow : item.tint;
+                fu.params[0] = baked ? opt.cinema.baked_glow : scenery ? opt.cinema.scenery_glow : item.tint;
                 fu.params[1] = !scenery ? item.alpha : prim.flags & scene::kVertexColor2x ? 2.0f : 1.0f;
                 fu.params[2] = inv_scale;
                 fu.params[3] = 0.0f;
+                if (bare) {
+                    const size_t count = std::min<size_t>(item.bare_lamps->size(), std::size(fu.lamps));
+                    for (size_t k = 0; k < count; ++k) std::copy_n((*item.bare_lamps)[k].begin(), 4, fu.lamps[k]);
+                    fu.params[3] = float(count);
+                    // (an unlit picture's vertex colors are its own, at their scale)
+                    fu.params[1] = !(prim.flags & scene::kUnlit) ? 0.0f : prim.flags & scene::kVertexColor2x ? 2.0f : 1.0f;
+                }
                 const bool dbl = (prim.flags & scene::kDoubleSided) && !item.single_sided;
                 fu.cull_info[0] = dbl ? 0.0f : (opt.mirrored ? -1.0f : 1.0f);
                 fu.cull_info[1] = textured ? 1.0f : 0.0f;

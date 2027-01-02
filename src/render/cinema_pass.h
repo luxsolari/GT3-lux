@@ -149,6 +149,7 @@ struct CinemaOptions {
     // game that darkens a day course to night. Also leaves the scenery's bright texels unboosted.
     float night_dim = 0.0f;
     float scenery_glow = 0.0f; // the strength of the scenery's own lights (scene::Texture::glow): signals, lit windows
+    float baked_glow = 0.0f;   // the light added where a night course's picture is as bright as one (scene::kBakedLight)
     bool on_board = false; // an on-board camera: motion blur's shutter shorter and its streaks capped lower
     bool has_shadow_dir = false;
     Vec3 shadow_dir{0.4f, 0.8f, 0.4f}; // toward the sun, from the course's own shadows, so the cars' fall the same way

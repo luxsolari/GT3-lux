@@ -77,3 +77,42 @@ TEST(surface_maps_reduced) {
     CHECK(r.width == 256 && r.height == 256);
     CHECK((r.rgba.data()[10] & 0xFF) == 40 && (r.rgba.data()[200] & 0xFF) == 160);
 }
+
+TEST(surface_maps_baked_lights) {
+    // Squares with one picture each; marked are those as bright as a light with their baked light in.
+    scene::Model m;
+    const auto square = [&](float side, bool level, int picture, u32 color, u32 flags, const char* name) {
+        scene::Texture t = grey(16, 255, [&](u32, u32) { return picture; });
+        t.name = name;
+        m.textures.push_back(std::move(t));
+        scene::Mesh mesh;
+        for (int i = 0; i < 4; ++i) {
+            scene::Vertex v{};
+            v.pos[0] = side * float(i & 1), v.pos[level ? 2 : 1] = side * float(i >> 1);
+            v.color = color * 0x010101u | 0xFF000000u;
+            mesh.vertices.push_back(v);
+        }
+        mesh.indices = {0, 1, 2, 2, 1, 3};
+        scene::Primitive p;
+        p.index_count = 6, p.texture = int(m.textures.size()) - 1, p.flags = flags;
+        mesh.primitives.push_back(p);
+        m.meshes.push_back(std::move(mesh));
+    };
+    square(3, false, 220, 255, scene::kUnlit, "sign");                       // 0 a lit sign
+    square(3, false, 220, 60, scene::kUnlit, "wall");                        // 1 the same picture in the dark
+    square(3, false, 40, 255, scene::kUnlit, "dark");                        // 2 a dark picture in the light
+    square(100, false, 220, 255, scene::kUnlit, "sky");                      // 3
+    square(5, true, 220, 255, scene::kUnlit, "road");                        // 4
+    square(0.5f, true, 220, 255, scene::kUnlit, "ceiling");                  // 5 a small lamp overhead
+    square(0.5f, true, 220, 255, scene::kUnlit | scene::kAlphaTest, "line"); // 6 paint on the road
+    square(3, false, 220, 255, scene::kUnlit | scene::kAlphaBlend, "beam");  // 7
+    square(3, false, 220, 255, scene::kUnlit, "people");                     // 8 left out by name
+    square(3, false, 220, 255, 0, "lit");                                    // 9 lit by the scene, not painted
+    CHECK(scene::mark_baked_lights(m, 1.0f, {"people"}) == 2);
+    for (size_t i = 0; i < m.meshes.size(); ++i) CHECK(((m.meshes[i].primitives[0].flags & scene::kBakedLight) != 0) == (i == 0 || i == 5));
+    // Pictures kept at half brightness count at the scale they are shown at.
+    scene::Model half;
+    std::swap(half, m);
+    square(3, false, 110, 255, scene::kUnlit, "sign");
+    CHECK(scene::mark_baked_lights(m) == 0 && scene::mark_baked_lights(m, 2.0f) == 1);
+}

@@ -434,6 +434,8 @@ struct DrawItem {
     float depth_scale = 1.0f;
     // GT3 car lamp factor (0..1): lamp materials add Material::lamp_emission x this.
     float lamp = 0;
+    // The car's lamps without a lit lens that are on: world place and strength (0..1), the first 8 read (scene::kBareLens).
+    const std::vector<std::array<float, 4>>* bare_lamps = nullptr;
     // Samples this texture (bilinear, clamped) instead of the primitives' own, e.g. an
     // offscreen buffer from View3D::render_offscreen.
     SDL_GPUTexture* texture = nullptr;

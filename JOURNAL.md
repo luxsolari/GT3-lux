@@ -1,5 +1,15 @@
 # Journal
 
+## 2027-01-01 — Painted lights and bare lamp lenses in the emissive pass
+
+- `mark_baked_lights` (`scene/surface_maps.h`) marks unlit surfaces as bright as a light with their vertex colors (`scene::kBakedLight`); `CinemaOptions::baked_glow` draws them, each texel by how bright it is. Off by default.
+- `scene::kBareLens` with `DrawItem::bare_lamps`: the red of a car's picture beside a lamp that has no emitting lens lights up while the lamp is on.
+- Also marked `scene::kLampCover` (the entry for it was missing): a clear cover over a lens is left out of the surface record's depth, where it hid the lens's light.
+- The scenery's lights and the bare lenses are culled by their faces with ray tracing off too; the cars' own lenses as before.
+- The header was made without `spirv-opt`, as before. Pitfall: the build does not run `compile_shaders.py`; an edited shader without a new header changes nothing and reports no error.
+- Verified: this engine's tests, none failed (394 skipped, no disc). Stills through GT4 Apex-Spec on Windows (Vulkan), ray tracing on and off. Metal and this engine's own game not looked at; nothing in it uses these yet.
+- Files: `src/scene/{model.h,surface_maps.*}`, `src/render/{cinema_pass,gpu_model}.*`, `src/render/view3d.h`, `src/render/shaders/cinema_emissive.frag`, `tests/test_surface_maps.cpp`, `docs/dev/RENDERING.md`.
+
 ## 2026-12-31 — The see-through ghost car under full lighting
 
 - The optional passes took an item with `half_samples` for solid: the surface record holds one sample a pixel, and the lamps then lit the ghost in full.

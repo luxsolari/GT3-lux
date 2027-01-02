@@ -207,6 +207,8 @@ public:
     SDL_GPUTexture* relief_map(size_t index) const { return (texture_source_ ? texture_source_ : this)->textures_[index].relief; }
     SDL_GPUTexture* glow_map(size_t index) const { return (texture_source_ ? texture_source_ : this)->textures_[index].glow; }
     // Something of the model may shine by itself: a glow map, or an index_texture.
+    // ... or a primitive is one of its baked lights (scene::kBakedLight)
+    bool has_baked_light() const { return baked_lights_; }
     bool has_glow() const { return (texture_source_ ? texture_source_ : this)->glows_; }
     // Texture `index` is an index_texture: its colors change as the race goes on (a signal's lamps).
     bool recolored(size_t index) const {
@@ -284,6 +286,7 @@ private:
     std::vector<u32> node_start_, node_meshes_;
     std::vector<TextureInfo> textures_;
     bool glows_ = false; // has_glow
+    bool baked_lights_ = false; // has_baked_light
     std::vector<std::unique_ptr<IndexedTexture>> indexed_; // by texture index; null for the others
     std::vector<size_t> replaced_; // of a `shape`'s: the textures that are its own
     bool borrows_ = false;         // the buffers and the other textures are the `shape`'s

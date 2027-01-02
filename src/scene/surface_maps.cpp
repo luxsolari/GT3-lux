@@ -1,6 +1,7 @@
 #include "scene/surface_maps.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <thread>
@@ -189,6 +190,56 @@ bool add_glow(Texture& t, const GlowRule& rule) {
         }
     if (any) t.glow = std::make_shared<const SurfaceMap>(SurfaceMap{w, h, Texels(std::move(out))});
     return any;
+}
+
+int mark_baked_lights(Model& m, float picture_scale, const std::vector<std::string>& except) {
+    // How bright each picture gets: what its brightest twentieth reaches, of the texels an alpha test would keep.
+    std::vector<float> bright(m.textures.size(), 0.0f);
+    for (size_t k = 0; k < m.textures.size(); ++k) {
+        const Texture& t = m.textures[k];
+        if (!whole(t) || std::find(except.begin(), except.end(), t.name) != except.end()) continue;
+        std::array<u32, 256> count{};
+        u32 all = 0;
+        const size_t n = size_t(t.width) * t.height, step = std::max<size_t>(n / 16384, 1) | 1;
+        const u32* px = t.rgba.data();
+        for (size_t i = 0; i < n; i += step)
+            if ((px[i] >> 24) > 100) ++count[std::max({px[i] & 255, px[i] >> 8 & 255, px[i] >> 16 & 255})], ++all;
+        u32 over = 0;
+        int v = 255;
+        while (v > 0 && (over += count[size_t(v)]) * 20 < all) --v;
+        bright[k] = all ? float(v) / 255.0f : 0.0f;
+    }
+    constexpr u32 kNot = kAdditive | kEnvironmentMap | kMultiplyDest | kAlphaOnly | kDepthOnly | kDestAlphaAdd;
+    int marked = 0;
+    for (Mesh& mesh : m.meshes)
+        for (Primitive& p : mesh.primitives) {
+            if (p.texture < 0 || size_t(p.texture) >= bright.size() || (p.flags & kNot) || p.env_kind != 0 || !(p.flags & kUnlit)) continue;
+            const float scale = bright[size_t(p.texture)] * (p.flags & kVertexColor2x ? 2.0f : 1.0f) * picture_scale / 255.0f;
+            bool lit = false;
+            double area = 0, flat = 0;
+            u32 triangles = 0;
+            for (u32 k = 0; k + 2 < p.index_count; k += 3) {
+                const Vertex* v[3];
+                for (u32 c = 0; c < 3; ++c) {
+                    v[c] = &mesh.vertices[mesh.indices[p.first_index + k + c]];
+                    const u32 rgb = v[c]->color;
+                    lit |= float(std::max({rgb & 255, rgb >> 8 & 255, rgb >> 16 & 255})) * scale > kBakedLightFrom;
+                }
+                double a[3], b[3];
+                for (int c = 0; c < 3; ++c) a[c] = double(v[1]->pos[c]) - v[0]->pos[c], b[c] = double(v[2]->pos[c]) - v[0]->pos[c];
+                const double x = a[1] * b[2] - a[2] * b[1], y = a[2] * b[0] - a[0] * b[2], z = a[0] * b[1] - a[1] * b[0];
+                const double twice = std::sqrt(x * x + y * y + z * z);
+                area += 0.5 * twice, ++triangles;
+                if (std::fabs(y) > 0.85 * twice) flat += 0.5 * twice;
+            }
+            if (!lit || area <= 0) continue;
+            const double each = area / triangles; // (m2 a triangle: the sky's are vast, a ceiling lamp's small)
+            // (what is only blended is a beam or a pool of light, already light; what lies flat with holes is paint on the road)
+            const u32 alpha = p.flags & (kAlphaBlend | kAlphaTest);
+            if (each > 800 || alpha == kAlphaBlend || (flat > 0.5 * area && (each > 1 || alpha))) continue;
+            p.flags |= kBakedLight, ++marked;
+        }
+    return marked;
 }
 
 } // namespace gt3r::scene

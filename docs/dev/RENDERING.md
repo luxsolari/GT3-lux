@@ -638,9 +638,12 @@ Nothing in them is traced: `GpuContext::set_surface_maps` is a switch of its own
 - **Glow**: what shines by itself, by a rule of the game's (`GlowRule`: an area, windows in it, a share of them lit). Drawn with
   the lit surfaces in the emissive pass at `CinemaOptions::scenery_glow`; it lights nothing around it.
 - A blended texture whose palette is animated (a start signal's lamps) glows in its live colors, with no map.
+- **Painted light** (`mark_baked_lights`, `scene::kBakedLight`): on a course drawn at night, unlit surfaces whose picture times vertex
+  color is as bright as a light. They add their own color at `CinemaOptions::baked_glow`, by how bright each texel is, with no map.
 
 A car's lamps glow from their lenses in the same pass, tested against the surface record's depth. A clear cover over a lens would hide it
-there: a game marks it `scene::kLampCover`, and the record leaves it out.
+there: a game marks it `scene::kLampCover`, and the record leaves it out. A lamp whose lens emits nothing (`scene::kBareLens` on the
+shapes beside it, `DrawItem::bare_lamps` for those that are on) lights the red of its picture up to 14 cm around it.
 
 ## Large scenes
 

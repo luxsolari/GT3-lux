@@ -39,4 +39,11 @@ struct GlowRule {
 // Adds the rule's glow to the texture's glow map (made when it has none). False when nothing glows.
 bool add_glow(Texture& t, const GlowRule& rule);
 
+// A course drawn at night has its light in its vertex colours: what stays near full brightness there shines by itself.
+// Marks those primitives with kBakedLight, but for the sky and what lies flat (a road under its lamps); how many.
+// `picture_scale`: what the finished picture is multiplied by (render::DrawOptions::picture_scale). `except`: textures that stay out,
+// by name (pale clothes and paint pass for lights).
+inline constexpr float kBakedLightFrom = 0.5f; // picture times vertex colour as seen, its strongest channel (cinema_emissive.frag holds the same)
+int mark_baked_lights(Model& m, float picture_scale = 1.0f, const std::vector<std::string>& except = {});
+
 } // namespace gt3r::scene
